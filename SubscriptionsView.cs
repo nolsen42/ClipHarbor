@@ -102,7 +102,8 @@ public class SubscriptionsView : DockPanel
         if (!Engine.IsUrl(url)) return;
         _add.IsEnabled = false; _add.Content = Ui.Content("Looking…", Icons.Plus);
         LinkInfo info;
-        try { info = await Engine.AnalyzeAsync(url, CancellationToken.None, 50); }
+        // A playlist is read whole (it gets new videos anywhere, usually at the end); a channel's newest 50 are enough.
+        try { info = await Engine.AnalyzeAsync(url, CancellationToken.None, IsPlaylistLink(url) ? WholeList : 50); }
         catch (Exception ex) { await Dialog.Info(_main, "Subscriptions", "Couldn't read that link: " + ex.Message); return; }
         finally { _add.IsEnabled = true; _add.Content = Ui.Content("Add subscription", Icons.Plus); }
         if (!info.IsPlaylist)
@@ -112,7 +113,7 @@ public class SubscriptionsView : DockPanel
         }
         var d = new OptionsDialog(null, _state.Settings.LastOptions, "Subscribe to " + (info.Title.Length > 0 ? info.Title : "channel"));
         if (await d.ShowDialog<bool?>(_main) != true) return;
-        var sub = new Subscription { Url = url, Name = info.Title.Length > 0 ? info.Title : url, Options = d.Result.Clone(), LastChecked = DateTime.Now };
+        var sub = new Subscription { Url = url, Name = info.Title.Length > 0 ? info.Title : url, Options = d.Result.Clone(), LastChecked = DateTime.Now, WholeListSeen = IsPlaylistLink(url) };
         foreach (var e in info.Entries) sub.Seen.Add(e.Id);
         sub.LastResult = $"Following · {info.Entries.Count} existing videos skipped";
         _state.Subscriptions.Add(sub);
@@ -149,6 +150,67 @@ public class SubscriptionsView : DockPanel
             await CheckAll(manual: false);
     }
 
+    const int WholeList = 2000;
+
+    /// <summary>A playlist link (YouTube's list=…) rather than a channel.</summary>
+    static bool IsPlaylistLink(string url) =>
+        url.Contains("list=", StringComparison.OrdinalIgnoreCase) || url.Contains("/playlist", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The videos added since the last check. Ones that turn out to be old (from before the subscription,
+    /// never recorded) are remembered as seen without being returned.</summary>
+    static async Task<(LinkInfo info, List<PlaylistEntry> fresh)> FindNewAsync(Subscription s)
+    {
+        bool Seen(PlaylistEntry e) => s.Seen.Contains(e.Id);
+        void Remember(IEnumerable<PlaylistEntry> old) { foreach (var e in old) s.Seen.Add(e.Id); }
+
+        if (IsPlaylistLink(s.Url))
+        {
+            // Playlists get new videos anywhere (usually at the end) and can be reordered, so the whole list is read.
+            var all = await Engine.AnalyzeAsync(s.Url, CancellationToken.None, WholeList);
+            var unseen = all.Entries.Where(e => !Seen(e)).ToList();
+            if (s.WholeListSeen) return (all, unseen);
+            // Subscribed with an older version, which only remembered the first 50: the rest isn't new.
+            Remember(unseen);
+            s.WholeListSeen = true;
+            return (all, new());
+        }
+
+        int limit = 30;
+        while (true)
+        {
+            var info = await Engine.AnalyzeAsync(s.Url, CancellationToken.None, limit);
+            if (SplitChannel(info.Entries, s.Seen, ended: info.ListedCount < limit, lastTry: limit >= 1000) is { } split)
+            {
+                Remember(split.old);
+                return (info, split.fresh);
+            }
+            limit = limit < 200 ? 200 : 1000; // every one new: read further back so none is missed
+        }
+    }
+
+    /// <summary>Splits a channel's list (newest first) into new videos and old ones never recorded, or returns null
+    /// when it doesn't reach back far enough to tell. New videos are the unseen ones above the first two seen ones
+    /// in a row (one seen video alone at the top may be pinned); below that, everything is older.</summary>
+    /// <param name="ended">The list is the channel's whole list.</param>
+    /// <param name="lastTry">No more will be read: decide with what's there.</param>
+    public static (List<PlaylistEntry> fresh, List<PlaylistEntry> old)? SplitChannel(IReadOnlyList<PlaylistEntry> list, ISet<string> seen, bool ended, bool lastTry)
+    {
+        bool Seen(int i) => seen.Contains(list[i].Id);
+        int edge = -1;
+        for (int i = 0; i < list.Count && edge < 0; i++)
+            if (Seen(i) && (i + 1 < list.Count ? Seen(i + 1) : ended)) edge = i;
+
+        if (edge >= 0 || ended || seen.Count == 0)
+        {
+            int stop = edge >= 0 ? edge : list.Count;
+            return (list.Take(stop).Where(e => !seen.Contains(e.Id)).ToList(), list.Skip(stop).Where(e => !seen.Contains(e.Id)).ToList());
+        }
+        // A thousand new videos is far more than any channel uploads between checks: the videos seen before were
+        // probably removed. Take these as the new starting point rather than downloading them all.
+        if (lastTry) return (new(), list.Where(e => !seen.Contains(e.Id)).ToList());
+        return null;
+    }
+
     async Task CheckAll(bool manual)
     {
         if (_checking || !Engine.HasEngine) return;
@@ -162,18 +224,7 @@ public class SubscriptionsView : DockPanel
                 s.LastResult = "Checking…"; Rebuild();
                 try
                 {
-                    // The newest 30 usually reach back to videos seen before. If every one is new (a busy channel,
-                    // or the computer was off for a while), read further back so none is missed.
-                    LinkInfo info;
-                    int limit = 30;
-                    while (true)
-                    {
-                        info = await Engine.AnalyzeAsync(s.Url, CancellationToken.None, limit);
-                        bool reachedSeen = info.Entries.Any(e => s.Seen.Contains(e.Id));
-                        if (reachedSeen || s.Seen.Count == 0 || info.Entries.Count < limit || limit >= 1000) break;
-                        limit = limit < 200 ? 200 : 1000;
-                    }
-                    var fresh = info.Entries.Where(e => !s.Seen.Contains(e.Id)).ToList();
+                    var (info, fresh) = await FindNewAsync(s);
                     foreach (var e in fresh) s.Seen.Add(e.Id);
                     if (fresh.Count > 0) _main.Queue(info, s.Options, fresh, s.Name);
                     s.LastResult = fresh.Count == 1 ? "1 new video added" : fresh.Count > 0 ? $"{fresh.Count} new videos added" : "Up to date";

@@ -254,7 +254,8 @@ public class PhoneView : Grid
 
         void KindChanged()
         {
-            quality.IsVisible = limit.IsVisible = video.IsChecked == true;
+            // A direct file is saved as it is: no quality to pick, nothing to make smaller.
+            quality.IsVisible = limit.IsVisible = video.IsChecked == true && !info.IsDirectFile;
             audioFormat.IsVisible = audio.IsChecked == true;
             gifSize.IsVisible = webp.IsVisible = gif.IsChecked == true;
         }
@@ -321,6 +322,7 @@ public class PhoneView : Grid
             else { o.Format = webp.IsChecked == true ? "webp" : "gif"; o.AnimationWidth = gifSizes[Math.Max(0, gifSize.SelectedIndex)].width; }
             o.Folder = AppState.DefaultFolder();
             var download = o.Clone();
+            if (info.IsDirectFile && o.Kind == MediaKind.Video) download.TargetSizeMB = 0; // (the usual limit stays for next time)
             if (o.Kind == MediaKind.Video)
             {
                 download.MaxHeight = heights[Math.Max(0, quality.SelectedIndex)];

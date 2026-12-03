@@ -102,6 +102,8 @@ public class Subscription
     public DateTime LastChecked { get; set; }
     public string LastResult { get; set; } = "";
     public bool Enabled { get; set; } = true;
+    /// <summary>A playlist whose whole list is in <see cref="Seen"/> (older versions only kept its first 50).</summary>
+    public bool WholeListSeen { get; set; }
 }
 
 public class AppSettings
@@ -218,8 +220,18 @@ public class AppState
     /// folder right now (both would write the same files, partial ones included, at once).</summary>
     public bool MustWait<T>(DownloadItem it, IReadOnlyDictionary<string, T> running) =>
         running.ContainsKey(it.Id) || Items.Any(o => o != it && o.Status == ItemStatus.Downloading
-            && string.Equals(o.Options.Folder, it.Options.Folder, PathCase)
-            && (o.Url == it.Url || (string.Equals(o.Title, it.Title, StringComparison.OrdinalIgnoreCase) && o.Playlist == it.Playlist)));
+            && string.Equals(SaveFolder(o), SaveFolder(it), PathCase)
+            && (o.Url == it.Url || string.Equals(o.Title, it.Title, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>The folder a download's file goes in, written one way: the default folder when none is set, the
+    /// playlist's own folder when it gets one, no trailing slash.</summary>
+    static string SaveFolder(DownloadItem it)
+    {
+        var f = string.IsNullOrWhiteSpace(it.Options.Folder) ? DefaultFolder() : it.Options.Folder;
+        if (it.Options.PlaylistSubfolder && !string.IsNullOrWhiteSpace(it.Playlist)) f = Path.Combine(f, Engine.SafeName(it.Playlist));
+        try { f = Path.GetFullPath(f); } catch { }
+        return f.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
 
     /// <summary>A finished download ended up with a file that belongs to a different link in the list: two
     /// videos with the same title, so the engine skipped this one as "already downloaded". Gives it a free
