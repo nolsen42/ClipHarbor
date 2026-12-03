@@ -313,7 +313,16 @@ public class Dialog : Window
         {
             Margin = new Thickness(24, 22),
             Spacing = 20,
-            Children = { new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 }, buttons },
+            Children =
+            {
+                new ScrollViewer
+                {
+                    MaxHeight = 420,
+                    HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                    Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 },
+                },
+                buttons,
+            },
         };
         d.Opened += (_, _) => ok.Focus();
         return await d.ShowDialog<bool?>(owner) == true;

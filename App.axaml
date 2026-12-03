@@ -186,6 +186,9 @@
     <Style Selector="Button.flat:pressed /template/ ContentPresenter#PART_ContentPresenter, ToggleButton.flat:pressed /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource Track}" />
     </Style>
+    <Style Selector="Button.flat:disabled, ToggleButton.flat:disabled">
+      <Setter Property="Opacity" Value="0.45" />
+    </Style>
     <Style Selector="ToggleButton.flat:checked /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource Brand}" />
       <Setter Property="BorderBrush" Value="{DynamicResource Brand}" />

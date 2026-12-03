@@ -37,6 +37,11 @@ public class MainWindow : Window
     readonly Button _smartEdit = Ui.IconButton(Icons.Edit, "Change what Smart Mode downloads");
     readonly Button _settings = Ui.IconButton(Icons.Sliders, "Settings");
     readonly TextBox _search = new() { Watermark = "Search downloads", Width = 240, VerticalAlignment = VerticalAlignment.Center };
+    readonly Button _pauseAll = Ui.Button("Pause all", Icons.Pause);
+    readonly Button _resumeAll = Ui.Button("Resume all", Icons.Play);
+    readonly Button _clearDone = Ui.Button("Clear finished", Icons.Clear);
+    Grid? _top;
+    TextBlock? _smartLabel, _smartDot, _smartDesc;
     CancellationTokenSource? _analyzeCts, _batchCts;
     Action? _bannerAction;
     bool _dirty, _quitting, _workStarted;
@@ -313,7 +318,7 @@ public class MainWindow : Window
         _settings.Click += async (_, _) => await OpenSettings();
         _search.TextChanged += (_, _) => { _list.Search = _search.Text ?? ""; _list.Rebuild(); };
 
-        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("220,Auto,Auto,*,Auto,Auto"), Height = 64 };
+        var top = _top = new Grid { ColumnDefinitions = new ColumnDefinitions("220,Auto,Auto,*,Auto,Auto"), Height = 64 };
         top.Children.Add(brand);
         Grid.SetColumn(_paste, 1); _paste.Margin = new Thickness(10, 0, 0, 0); top.Children.Add(_paste);
         var smart = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Children = { _smart, _smartEdit } };
@@ -322,7 +327,7 @@ public class MainWindow : Window
         Grid.SetColumn(_search, 4); _search.Margin = new Thickness(10, 0); top.Children.Add(_search);
         Grid.SetColumn(_settings, 5); _settings.Margin = new Thickness(0, 0, 20, 0); top.Children.Add(_settings);
         foreach (var c in new Control[] { _paste, _smart, _settings }) c.VerticalAlignment = VerticalAlignment.Center;
-        top.SizeChanged += (_, e) => _search.IsVisible = e.NewSize.Width > 900;
+        top.SizeChanged += (_, e) => FitSearch(e.NewSize.Width);
         var topBar = new Border { Classes = { "bar" }, BorderThickness = new Thickness(0, 0, 0, 1), Child = top };
 
         // sidebar
@@ -358,14 +363,11 @@ public class MainWindow : Window
         _banner.MinHeight = 52;
 
         // bottom bar
-        var pauseAll = Ui.Button("Pause all", Icons.Pause);
-        var resumeAll = Ui.Button("Resume all", Icons.Play);
-        var clearDone = Ui.Button("Clear finished", Icons.Clear);
-        foreach (var b in new[] { pauseAll, resumeAll, clearDone }) { b.FontWeight = FontWeight.Normal; b.Padding = new Thickness(12, 6); }
-        pauseAll.Click += (_, _) => { foreach (var it in _state.Items.Where(i => i.Status is ItemStatus.Downloading or ItemStatus.Queued).ToList()) Pause(it); Changed(); };
-        resumeAll.Click += (_, _) => { foreach (var it in _state.Items.Where(i => i.Status is ItemStatus.Paused or ItemStatus.Failed)) it.Status = ItemStatus.Queued; Changed(); };
-        clearDone.Click += (_, _) => { _state.Items.RemoveAll(i => i.Status is ItemStatus.Done or ItemStatus.Canceled); Changed(); };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { pauseAll, resumeAll, clearDone } };
+        foreach (var b in new[] { _pauseAll, _resumeAll, _clearDone }) { b.FontWeight = FontWeight.Normal; b.Padding = new Thickness(12, 6); }
+        _pauseAll.Click += (_, _) => { foreach (var it in _state.Items.Where(i => i.Status is ItemStatus.Downloading or ItemStatus.Queued).ToList()) Pause(it); Changed(); };
+        _resumeAll.Click += (_, _) => { foreach (var it in _state.Items.Where(i => i.Status is ItemStatus.Paused or ItemStatus.Failed)) it.Status = ItemStatus.Queued; Changed(); };
+        _clearDone.Click += (_, _) => { _state.Items.RemoveAll(i => i.Status is ItemStatus.Done or ItemStatus.Canceled); Changed(); };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { _pauseAll, _resumeAll, _clearDone } };
         var bottomGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Height = 48, Margin = new Thickness(20, 0, 16, 0) };
         Grid.SetColumn(buttons, 1);
         bottomGrid.Children.AddRange(new Control[] { _status, buttons });
@@ -444,6 +446,9 @@ public class MainWindow : Window
         _nav.SetCount("done", items.Count(i => i.Status == ItemStatus.Done));
         _nav.SetCount("failed", items.Count(i => i.Status is ItemStatus.Failed));
         _nav.SetCount("subs", _state.Subscriptions.Count);
+        _pauseAll.IsEnabled = items.Any(i => i.Status is ItemStatus.Downloading or ItemStatus.Queued);
+        _resumeAll.IsEnabled = items.Any(i => i.Status is ItemStatus.Paused or ItemStatus.Failed);
+        _clearDone.IsEnabled = items.Any(i => i.Status is ItemStatus.Done or ItemStatus.Canceled);
     }
 
     // ---------------- adding links ----------------
@@ -529,10 +534,11 @@ public class MainWindow : Window
             if (why != null) failed.Add((urls[i], why));
             else if (!batch.IsCancellationRequested) added++;
         }
-        if (_batchCts == batch) _batchCts = null;
+        bool superseded = _batchCts != batch;
+        if (!superseded) _batchCts = null;
         if (batch.IsCancellationRequested)
         {
-            if (!_setupBanner) ShowBanner(Lang.T("Stopped. {0} of {1} links were added.", added, urls.Count), null, null);
+            if (!superseded && !_setupBanner) ShowBanner(Lang.T("Stopped. {0} of {1} links were added.", added, urls.Count), null, null);
             return;
         }
         if (failed.Count == 0) return;
@@ -548,57 +554,65 @@ public class MainWindow : Window
     /// but returned, so the batch can list them all at the end.</summary>
     async Task<string?> AnalyzeAndQueue(string url, DownloadOptions? preset, bool quiet, string? counter = null, CancellationToken batch = default)
     {
+        if (counter == null) { _batchCts?.Cancel(); _batchCts = null; }
         _analyzeCts?.Cancel();
-        var cts = _analyzeCts = CancellationTokenSource.CreateLinkedTokenSource(batch);
-        ShowBanner(counter != null ? Lang.Keep(counter + "  " + Shorten(url)) : "Looking at the link…  " + Shorten(url), null, null);
-        LinkInfo info;
-        try { info = await Engine.AnalyzeAsync(url, cts.Token); }
-        catch (OperationCanceledException) { return null; }
-        catch (InvalidOperationException ex) when (ex.Message == "ENGINE_MISSING")
+        using var cts = _analyzeCts = CancellationTokenSource.CreateLinkedTokenSource(batch);
+        try
         {
-            // No engine: the other links would fail the same way.
-            _batchCts?.Cancel();
-            ShowBanner($"To download from video sites, install the free download engine first (one time, {Engine.InstallSize}).", "Install now", () => _ = InstallEngine(url), true);
-            _setupBanner = true;
-            return null;
-        }
-        catch (SignInNeededException ex)
-        {
-            if (counter != null) return ex.Message;
-            // Settings first, then try the link again with the new sign-in choice.
-            ShowBanner(ex.Message, "Open Settings", async () => { await OpenSettings(); await AnalyzeAndQueue(url, preset, quiet); }, true);
-            return null;
-        }
-        catch (Exception ex)
-        {
-            if (counter != null) return ex.Message;
-            ShowBanner("Couldn't read that link: " + ex.Message, "Try again", () => _ = AnalyzeAndQueue(url, preset, quiet), true);
-            return null;
-        }
-        if (cts.IsCancellationRequested) return null;
-        _banner.IsVisible = false;
+            ShowBanner(counter != null ? Lang.Keep(counter + "  " + Shorten(url)) : "Looking at the link…  " + Shorten(url), null, null);
+            LinkInfo info;
+            try { info = await Engine.AnalyzeAsync(url, cts.Token); }
+            catch (OperationCanceledException) { return null; }
+            catch (InvalidOperationException ex) when (ex.Message == "ENGINE_MISSING")
+            {
+                // No engine: the other links would fail the same way.
+                _batchCts?.Cancel();
+                ShowBanner($"To download from video sites, install the free download engine first (one time, {Engine.InstallSize}).", "Install now", () => _ = InstallEngine(url), true);
+                _setupBanner = true;
+                return null;
+            }
+            catch (SignInNeededException ex)
+            {
+                if (counter != null) return ex.Message;
+                // Settings first, then try the link again with the new sign-in choice.
+                ShowBanner(ex.Message, "Open Settings", async () => { await OpenSettings(); await AnalyzeAndQueue(url, preset, quiet); }, true);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                if (counter != null) return ex.Message;
+                ShowBanner("Couldn't read that link: " + ex.Message, "Try again", () => _ = AnalyzeAndQueue(url, preset, quiet), true);
+                return null;
+            }
+            if (cts.IsCancellationRequested) return null;
+            _banner.IsVisible = false;
 
-        DownloadOptions opts;
-        List<PlaylistEntry> entries;
-        string fileName = "";
-        double clipStart = -1, clipEnd = -1;
-        if (preset != null && quiet)
-        {
-            opts = preset.Clone();
-            entries = info.Entries;
+            DownloadOptions opts;
+            List<PlaylistEntry> entries;
+            string fileName = "";
+            double clipStart = -1, clipEnd = -1;
+            if (preset != null && quiet)
+            {
+                opts = preset.Clone();
+                entries = info.Entries;
+            }
+            else
+            {
+                var d = new OptionsDialog(info, preset ?? _state.Settings.LastOptions, info.IsPlaylist ? "Download playlist" : "Download");
+                if (await d.ShowDialog<bool?>(this) != true) return null;
+                opts = d.Result.Clone();
+                entries = d.ChosenEntries;
+                fileName = d.FileName;
+                clipStart = d.ClipStart; clipEnd = d.ClipEnd;
+                _state.Settings.LastOptions = opts.Clone();
+            }
+            Queue(info, opts, entries, fileName: fileName, clipStart: clipStart, clipEnd: clipEnd);
+            return null;
         }
-        else
+        finally
         {
-            var d = new OptionsDialog(info, preset ?? _state.Settings.LastOptions, info.IsPlaylist ? "Download playlist" : "Download");
-            if (await d.ShowDialog<bool?>(this) != true) return null;
-            opts = d.Result.Clone();
-            entries = d.ChosenEntries;
-            fileName = d.FileName;
-            clipStart = d.ClipStart; clipEnd = d.ClipEnd;
-            _state.Settings.LastOptions = opts.Clone();
+            if (_analyzeCts == cts) _analyzeCts = null;
         }
-        Queue(info, opts, entries, fileName: fileName, clipStart: clipStart, clipEnd: clipEnd);
-        return null;
     }
 
     public void Queue(LinkInfo info, DownloadOptions opts, List<PlaylistEntry> entries, string? playlistName = null, string fileName = "", double clipStart = -1, double clipEnd = -1)
@@ -672,6 +686,25 @@ public class MainWindow : Window
 
     static string Shorten(string u) => u.Length > 70 ? u[..67] + "…" : u;
 
+    /// <summary>Shrinks the search box (and compacts Smart Mode when on) on narrower windows so both
+    /// search (Ctrl+F) and Settings stay visible down to MinWidth.</summary>
+    void FitSearch(double width)
+    {
+        if (width <= 0) return;
+        if (_state.Settings.SmartMode)
+        {
+            bool wide = width >= 1080;
+            if (_smartLabel != null) _smartLabel.IsVisible = wide;
+            if (_smartDot != null) _smartDot.IsVisible = wide;
+            if (_smartDesc != null) _smartDesc.MaxWidth = wide ? 160 : width >= 880 ? 125 : 105;
+            _search.Width = Math.Clamp(width - (wide ? 880 : 720), 130, 240);
+        }
+        else
+        {
+            _search.Width = Math.Clamp(width - 660, 160, 240);
+        }
+    }
+
     /// <summary>While Smart Mode is on, its button says what links download as ("Smart Mode · MP4 · 1080p"),
     /// with a pencil next to it to change that.</summary>
     void ShowSmart()
@@ -679,13 +712,19 @@ public class MainWindow : Window
         bool on = _state.Settings.SmartMode;
         _smart.IsChecked = on;
         _smartEdit.IsVisible = on;
-        if (!on) { _smart.Content = Ui.Content("Smart Mode", Icons.Bolt); return; }
-        var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        sp.Children.Add(new Icon(Icons.Bolt));
-        sp.Children.Add(new TextBlock { Text = "Smart Mode", VerticalAlignment = VerticalAlignment.Center });
-        sp.Children.Add(new TextBlock { Text = "·", Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center });
-        sp.Children.Add(new TextBlock { Text = _state.Settings.SmartOptions.Describe(), Opacity = 0.8, VerticalAlignment = VerticalAlignment.Center });
+        if (!on)
+        {
+            _smartLabel = _smartDot = _smartDesc = null;
+            _smart.Content = Ui.Content("Smart Mode", Icons.Bolt);
+            if (_top != null) FitSearch(_top.Bounds.Width);
+            return;
+        }
+        _smartLabel = new TextBlock { Text = "Smart Mode", VerticalAlignment = VerticalAlignment.Center };
+        _smartDot = new TextBlock { Text = "·", Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center };
+        _smartDesc = new TextBlock { Text = _state.Settings.SmartOptions.Describe(), Opacity = 0.8, MaxWidth = 160, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new Icon(Icons.Bolt), _smartLabel, _smartDot, _smartDesc } };
         _smart.Content = sp;
+        if (_top != null) FitSearch(_top.Bounds.Width);
     }
 
     /// <summary>Picks what Smart Mode downloads links as. False if the window was closed without saving.</summary>

@@ -252,7 +252,7 @@ public class RowView : Border
             _statusIcon.Data = icon;
         }
         bool details = it.Status == ItemStatus.Failed && it.Message.Length > 0;
-        ToolTip.SetTip(_status, details ? it.Message + "\n\n" + Lang.T("Click to see the whole message and copy it.") : null);
+        ToolTip.SetTip(_status, details ? Lang.T(it.Message) + "\n\n" + Lang.T("Click to see the whole message and copy it.") : null);
         _status.Cursor = details ? new Cursor(StandardCursorType.Hand) : null;
         _fix.IsVisible = !Compact && DownloadList.FixInSettings(it);
         // Desktop: "⋯" on every row, next to ✕. Phone: a finished download gets "⋯" (its menu has Remove from list) in place of ✕.
