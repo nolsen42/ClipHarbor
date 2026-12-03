@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ClipHarbor;
 
@@ -181,8 +182,28 @@ public static class Engine
         catch { return false; }
     }
 
+    static readonly Regex UrlRx = new(@"https?://[^\s""'<>]+", RegexOptions.IgnoreCase);
+
     public static bool IsUrl(string s) =>
-        Uri.TryCreate(s.Trim(), UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps);
+        Uri.TryCreate(s.Trim(), UriKind.Absolute, out var u)
+        && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps)
+        && !string.IsNullOrWhiteSpace(u.Host)
+        && (u.HostNameType != UriHostNameType.Dns || u.Host.Contains('.'));
+
+    /// <summary>Extracts distinct valid http/https URLs from arbitrary text (ignoring non-URL prose).</summary>
+    public static List<string> ExtractUrls(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return new();
+        return UrlRx.Matches(text).Select(m => CleanUrl(m.Value)).Where(IsUrl).Distinct().ToList();
+    }
+
+    static string CleanUrl(string raw)
+    {
+        raw = raw.TrimEnd('.', ',', ';', '!', '?');
+        while (raw.EndsWith(')') && raw.Count(c => c == ')') > raw.Count(c => c == '(')) raw = raw[..^1];
+        while (raw.EndsWith(']') && raw.Count(c => c == ']') > raw.Count(c => c == '[')) raw = raw[..^1];
+        return raw.TrimEnd('.', ',', ';', '!', '?');
+    }
 
     // ---------- process helpers ----------
 
@@ -507,7 +528,7 @@ public static class Engine
         var a = CommonArgs(signIn);
         bool ff = HasFfmpeg;
         a.AddRange(new[] { "--newline", "--no-playlist", "--no-mtime", "--progress", "--no-simulate" });
-        const string P = "@@P %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s";
+        const string P = "@@P %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s %(progress.fragment_index)s %(progress.fragment_count)s %(info.vcodec)s %(info.format_id)s";
         // youtubedl-android only passes on lines shaped like yt-dlp's own "[download]  45.3% ... ETA 01:23",
         // so on Android the line starts that way and carries ClipHarbor's numbers after @@P.
         a.AddRange(new[] { "--progress-template", Runner != null ? $"download:[download] %(progress._percent_str)s {P} ETA 0:0" : "download:" + P });
@@ -1166,7 +1187,10 @@ public static class Engine
     static async Task YtDlpOnceAsync(DownloadItem it, bool signIn, CancellationToken ct)
     {
         Directory.CreateDirectory(string.IsNullOrWhiteSpace(it.Options.Folder) ? AppState.DefaultFolder() : it.Options.Folder);
-        int stage = 0; long lastTotal = 0;
+        bool seenStream = false, streamIsAudio = false;
+        string lastFormatId = "";
+        long lastExactTotal = 0, streamDone = 0;
+        double streamProgress = 0;
         it.AlreadyThere = "";
         if (Runner != null)
         {
@@ -1210,19 +1234,52 @@ public static class Engine
             if (at >= 0)
             {
                 var parts = line[(at + 4)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                long done = ParseL(parts, 0), total = ParseL(parts, 1), est = ParseL(parts, 2);
+                long done = ParseL(parts, 0), exactTotal = ParseL(parts, 1), est = ParseL(parts, 2);
                 double speed = ParseD(parts, 3), eta = ParseD(parts, 4);
-                if (total <= 0) total = est;
-                if (total > 0 && lastTotal > 0 && Math.Abs(total - lastTotal) > lastTotal / 4 && done < total / 20) stage++;
-                if (total > 0) lastTotal = total;
-                it.DoneBytes = done;
+                long fragIdx = ParseL(parts, 5), fragCnt = ParseL(parts, 6);
+                string vcodec = parts.Length > 7 ? parts[7] : "";
+                string formatId = parts.Length > 8 ? parts[8] : "";
+                if (formatId.Equals("NA", StringComparison.OrdinalIgnoreCase)) formatId = "";
+                bool isAudio = it.Options.Kind == MediaKind.Video && vcodec.Equals("none", StringComparison.OrdinalIgnoreCase);
+
+                bool newFormat = formatId.Length > 0 && lastFormatId.Length > 0 && !string.Equals(formatId, lastFormatId, StringComparison.Ordinal);
+                bool newExact = exactTotal > 0 && lastExactTotal > 0 && exactTotal != lastExactTotal && done < exactTotal / 10;
+                if (seenStream && (newFormat || isAudio != streamIsAudio || newExact))
+                {
+                    streamProgress = 0;
+                    streamDone = 0;
+                    lastExactTotal = 0;
+                }
+                seenStream = true;
+                streamIsAudio = isAudio;
+                if (formatId.Length > 0) lastFormatId = formatId;
+                if (exactTotal > 0) lastExactTotal = exactTotal;
+
+                long total = exactTotal > 0 ? exactTotal : est;
+                // Fragmented streams (DASH/HLS) revise total_bytes_estimate up and down as scene bitrates vary,
+                // and concurrent fragments (-N) can report slightly out of order; prefer fragment count when
+                // exact total_bytes is unavailable, and keep progress monotonic within each stream.
+                double p = exactTotal > 0 ? Math.Clamp((double)done / exactTotal, 0, 1)
+                    : fragCnt >= 4 && fragIdx > 0 ? Math.Clamp((double)fragIdx / fragCnt, 0, 1)
+                    : est > 0 ? Math.Clamp((double)done / est, 0, 0.99)
+                    : 0;
+                streamProgress = Math.Max(streamProgress, p);
+                streamDone = Math.Max(streamDone, done);
+
+                it.DoneBytes = streamDone;
                 if (total > 0) it.TotalBytes = total;
-                it.Progress = total > 0 ? Math.Clamp((double)done / total, 0, 1) : 0;
+                it.Progress = streamProgress;
                 it.Speed = speed; it.Eta = eta > 0 ? eta : -1;
-                it.Phase = stage == 0 ? "" : "audio";
+                it.Phase = isAudio ? "audio" : "";
                 // On Android the "[Merger]"/"[ExtractAudio]" lines don't come through, so a finished
                 // part counts as "finishing up" until the next part's progress arrives.
                 if (Runner != null && total > 0 && done >= total) it.Phase = "processing";
+            }
+            else if (line.StartsWith("[download] Destination:", StringComparison.Ordinal))
+            {
+                streamProgress = 0;
+                streamDone = 0;
+                lastExactTotal = 0;
             }
             else if (line.StartsWith("@@F "))
             {

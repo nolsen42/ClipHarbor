@@ -95,10 +95,10 @@ public class SubscriptionsView : DockPanel
             return;
         }
         string clip = "";
-        try { if (_main.Clipboard != null) clip = (await _main.Clipboard.TryGetTextAsync() ?? "").Trim(); } catch { }
-        var p = new PromptDialog("Add subscription", "Link to a channel or playlist:", Engine.IsUrl(clip) ? clip : "");
+        try { if (_main.Clipboard != null) clip = await _main.Clipboard.TryGetTextAsync() ?? ""; } catch { }
+        var p = new PromptDialog("Add subscription", "Link to a channel or playlist:", Engine.ExtractUrls(clip).FirstOrDefault() ?? "", "https://...");
         if (await p.ShowDialog<bool?>(_main) != true) return;
-        var url = p.Value.Trim();
+        var url = Engine.ExtractUrls(p.Value).FirstOrDefault() ?? p.Value.Trim();
         if (!Engine.IsUrl(url)) return;
         _add.IsEnabled = false; _add.Content = Ui.Content("Looking…", Icons.Plus);
         LinkInfo info;

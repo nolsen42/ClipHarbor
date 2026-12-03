@@ -543,17 +543,16 @@ public class MainWindow : Window
 
     // ---------------- adding links ----------------
 
-    static readonly Regex UrlRx = new(@"https?://[^\s""'<>]+", RegexOptions.IgnoreCase);
-
     async Task PasteFromClipboard()
     {
         string text = "";
         try { if (Clipboard != null) text = await Clipboard.TryGetTextAsync() ?? ""; } catch { }
-        if (UrlRx.Matches(text).Count == 0)
+        if (Engine.ExtractUrls(text).Count == 0)
         {
-            var p = new PromptDialog("Paste a link", "Copy a link from your browser, or type it here:", text.Trim());
+            var p = new PromptDialog("Paste a link", "Copy a link from your browser, or type it here:", "", "https://...");
             if (await p.ShowDialog<bool?>(this) != true) return;
             text = p.Value;
+            if (string.IsNullOrWhiteSpace(text)) return;
         }
         await AddLinks(text);
     }
@@ -587,7 +586,7 @@ public class MainWindow : Window
 
     public async Task AddLinks(string text)
     {
-        var urls = UrlRx.Matches(text).Select(m => m.Value.TrimEnd('.', ',', ')')).Distinct().ToList();
+        var urls = Engine.ExtractUrls(text);
         if (urls.Count == 0)
         {
             ShowBanner("That doesn't look like a link. Copy the address of a video page and try again.", null, null, true);

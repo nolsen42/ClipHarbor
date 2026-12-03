@@ -334,9 +334,10 @@ public class PromptDialog : Dialog
     readonly TextBox _box = new() { Width = 520 };
     public string Value => _box.Text ?? "";
 
-    public PromptDialog(string title, string label, string value) : base(title)
+    public PromptDialog(string title, string label, string value, string? watermark = null) : base(title)
     {
         _box.Text = value;
+        if (watermark != null) _box.Watermark = watermark;
         var ok = Ui.Button("OK", null, "accent"); ok.MinWidth = 100; ok.HorizontalContentAlignment = HorizontalAlignment.Center;
         var cancel = Ui.Button("Cancel"); cancel.MinWidth = 100; cancel.HorizontalContentAlignment = HorizontalAlignment.Center;
         ok.Click += (_, _) => Close(true);

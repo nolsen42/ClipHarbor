@@ -17,8 +17,6 @@ public class PhoneView : Grid
     static PhoneView? _current;
     public static PhoneView Current => _current ??= new PhoneView();
 
-    static readonly Regex UrlRx = new(@"https?://[^\s<>""']+", RegexOptions.IgnoreCase);
-
     readonly AppState _state;
     readonly DownloadList _list = new();
     readonly TextBox _link = new() { Watermark = "Paste a video link", VerticalContentAlignment = VerticalAlignment.Center };
@@ -56,7 +54,13 @@ public class PhoneView : Grid
         var go = Ui.Button("", Icons.Download, "accent");
         paste.Margin = new Thickness(8, 0, 0, 0); go.Margin = new Thickness(8, 0, 0, 0);
         paste.MinHeight = go.MinHeight = _link.MinHeight = 44;
-        paste.Click += async (_, _) => { var t = await ClipboardText(); if (t.Length > 0) { _link.Text = t; await Analyze(t); } };
+        paste.Click += async (_, _) =>
+        {
+            var url = Engine.ExtractUrls(await ClipboardText()).FirstOrDefault();
+            if (url == null) { Banner("That doesn't look like a link. Copy the address of a video and try again.", true); return; }
+            _link.Text = url;
+            await Analyze(url);
+        };
         go.Click += async (_, _) => await Analyze(_link.Text ?? "");
         _link.KeyDown += async (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; await Analyze(_link.Text ?? ""); } };
         var input = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(12, 0, 12, 10) };
@@ -143,7 +147,12 @@ public class PhoneView : Grid
     }
 
     /// <summary>A link shared from another app.</summary>
-    public void Shared(string text) => Dispatcher.UIThread.Post(async () => { _link.Text = text; await Analyze(text); });
+    public void Shared(string text) => Dispatcher.UIThread.Post(async () =>
+    {
+        var url = Engine.ExtractUrls(text).FirstOrDefault();
+        if (url != null) _link.Text = url;
+        await Analyze(url ?? text);
+    });
 
     /// <summary>The app came to the front: keep yt-dlp current, once a day.</summary>
     public void Resumed()
@@ -198,7 +207,7 @@ public class PhoneView : Grid
 
     async Task Analyze(string text)
     {
-        var url = UrlRx.Match(text).Value.TrimEnd('.', ',', ')');
+        var url = Engine.ExtractUrls(text).FirstOrDefault() ?? "";
         if (url.Length == 0) { Banner("That doesn't look like a link. Copy the address of a video and try again.", true); return; }
         _analyzeCts?.Cancel();
         var cts = _analyzeCts = new CancellationTokenSource();

@@ -77,14 +77,28 @@ public class DownloadList : Panel
         var next = Source.Where(Filter)
             .Where(i => q.Length == 0 || i.Title.Contains(q, StringComparison.OrdinalIgnoreCase) || i.Url.Contains(q, StringComparison.OrdinalIgnoreCase) || i.Uploader.Contains(q, StringComparison.OrdinalIgnoreCase) || i.Playlist.Contains(q, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(i => i.Added).ToList();
-        for (int i = 0; i < next.Count; i++)
+
+        var keep = new HashSet<DownloadItem>(next, ReferenceEqualityComparer.Instance);
+        var autoScroll = List.AutoScrollToSelectedItem;
+        List.AutoScrollToSelectedItem = false;
+        try
         {
-            if (i < _view.Count && ReferenceEquals(_view[i], next[i])) continue;
-            int j = -1;
-            for (int k = i + 1; k < _view.Count; k++) if (ReferenceEquals(_view[k], next[i])) { j = k; break; }
-            if (j >= 0) _view.Move(j, i); else _view.Insert(i, next[i]);
+            // Remove gone items in place first so we don't bubble a selected/removed row down to the bottom via Move().
+            for (int i = _view.Count - 1; i >= 0; i--)
+                if (!keep.Contains(_view[i])) _view.RemoveAt(i);
+
+            for (int i = 0; i < next.Count; i++)
+            {
+                if (i < _view.Count && ReferenceEquals(_view[i], next[i])) continue;
+                int j = -1;
+                for (int k = i + 1; k < _view.Count; k++) if (ReferenceEquals(_view[k], next[i])) { j = k; break; }
+                if (j >= 0) _view.Move(j, i); else _view.Insert(i, next[i]);
+            }
         }
-        while (_view.Count > next.Count) _view.RemoveAt(_view.Count - 1);
+        finally
+        {
+            List.AutoScrollToSelectedItem = autoScroll;
+        }
         _empty.IsVisible = _view.Count == 0;
         RowView.RefreshAll();
     }
