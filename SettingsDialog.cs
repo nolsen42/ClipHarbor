@@ -232,6 +232,7 @@ public class SettingsDialog : Dialog
         _engineBar.IsVisible = false;
         _install.IsEnabled = true;
         if (!failed) RefreshEngine();
+        else _update.IsEnabled = Engine.YtDlp != null; // a failed reinstall leaves the engine that was there
     }
 
     async Task UpdateEngine()

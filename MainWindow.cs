@@ -380,8 +380,12 @@ public class MainWindow : Window
         return root;
     }
 
+    /// <summary>Whether the banner is the "install the engine" one (its text is translated, so it can't be recognized by it).</summary>
+    bool _setupBanner;
+
     void ShowBanner(string text, string? button, Action? action, bool warn = false)
     {
+        _setupBanner = false;
         _bannerText.Text = text;
         _banner.Classes.Set("warn", warn);
         _bannerBtn.IsVisible = button != null;
@@ -613,7 +617,10 @@ public class MainWindow : Window
     void CheckEngineBanner()
     {
         if (!Engine.HasEngine)
+        {
             ShowBanner("One-time setup: install the free download engine to save videos from YouTube and 1,000+ other sites. Direct file links work already.", "Install engine", () => _ = InstallEngine(null), true);
+            _setupBanner = true;
+        }
     }
 
     static string Shorten(string u) => u.Length > 70 ? u[..67] + "…" : u;
@@ -654,7 +661,7 @@ public class MainWindow : Window
             if (!StartAtLogin.Set(_state.Settings.StartAtLogin) && _state.Settings.StartAtLogin)
                 await Dialog.Info(this, "Settings", "ClipHarbor couldn't set itself to start when you sign in. Your other settings were saved.");
         }
-        if (Engine.HasEngine && _banner.IsVisible && (_bannerText.Text ?? "").StartsWith("One-time")) _banner.IsVisible = false;
+        if (Engine.HasEngine && _banner.IsVisible && _setupBanner) _banner.IsVisible = false;
         if (d.UpdateRequested && d.FoundUpdate != null) { _update = d.FoundUpdate; await UpdateNowAsync(); }
         else if (_readyProgram != null && d.FoundUpdate != null) ShowRestartBanner();
         else if (d.FoundUpdate != null) { _update = d.FoundUpdate; ShowUpdateBanner(); }
@@ -786,7 +793,7 @@ public class MainWindow : Window
             Add("Change quality or format…", async () =>
             {
                 var d = new OptionsDialog(null, one.Options, "Choices for this download");
-                if (await d.ShowDialog<bool?>(this) == true) { if (_running.TryGetValue(one.Id, out var c)) c.Cancel(); one.Options = d.Result.Clone(); one.Status = ItemStatus.Queued; one.Progress = 0; Changed(); }
+                if (await d.ShowDialog<bool?>(this) == true) { if (_running.TryGetValue(one.Id, out var c)) c.Cancel(); one.Options = d.Result.Clone(); one.Status = ItemStatus.Queued; one.Progress = 0; one.FilePath = ""; one.Message = ""; Changed(); }
             });
         Sep();
         Add("Remove from list", () => _ = Remove(sel, false));

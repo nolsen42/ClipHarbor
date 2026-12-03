@@ -35,6 +35,7 @@ public sealed class YtDlpRunner : IYtDlpRunner
         }
     }
 
+    public Task Ready => _ready;
     public string? FfmpegPath { get; }
     public IReadOnlyDictionary<string, string> FfmpegEnvironment { get; } = new Dictionary<string, string>();
 

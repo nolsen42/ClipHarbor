@@ -162,7 +162,8 @@ public class AppState
 
     public static string DefaultFolder() => Path.Combine(Platform.VideosDir(), "ClipHarbor");
 
-    public static AppState Load()
+    /// <param name="resumeInterrupted">Queue downloads that were running when the app last closed, instead of pausing them.</param>
+    public static AppState Load(bool resumeInterrupted = false)
     {
         AppState s;
         try
@@ -181,7 +182,7 @@ public class AppState
         foreach (var o in new[] { s.Settings.SmartOptions, s.Settings.LastOptions })
             if (string.IsNullOrWhiteSpace(o.Folder)) o.Folder = DefaultFolder();
         foreach (var it in s.Items)
-            if (it.Status == ItemStatus.Downloading) it.Status = ItemStatus.Paused;
+            if (it.Status == ItemStatus.Downloading) it.Status = resumeInterrupted ? ItemStatus.Queued : ItemStatus.Paused;
         return s;
     }
 

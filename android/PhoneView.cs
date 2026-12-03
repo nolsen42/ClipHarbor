@@ -34,9 +34,9 @@ public class PhoneView : Grid
     PhoneView()
     {
         RowView.Compact = true;
-        _state = AppState.Load();
+        // Android often closes apps in the background: carry on with what was downloading.
+        _state = AppState.Load(resumeInterrupted: true);
         Engine.Settings = _state.Settings;
-        foreach (var it in _state.Items.Where(i => i.Status == ItemStatus.Downloading)) it.Status = ItemStatus.Queued;
         Bind(BackgroundProperty, this.GetResourceObservable("Back"));
         Avalonia.Controls.Documents.TextElement.SetFontSize(this, 15);
 
@@ -210,6 +210,8 @@ public class PhoneView : Grid
     void ShowChoices(LinkInfo info)
     {
         var o = _state.Settings.LastOptions.Clone();
+        // A playlist isn't offered as GIFs (the choice is hidden), so the usual GIF choice falls back to video.
+        if (info.IsPlaylist && o.Kind == MediaKind.Animation) o.Kind = MediaKind.Video;
         var video = new RadioButton { Content = "Video", GroupName = "kind", IsChecked = o.Kind == MediaKind.Video };
         var audio = new RadioButton { Content = "Audio", GroupName = "kind", IsChecked = o.Kind == MediaKind.Audio };
         var gif = new RadioButton { Content = "GIF", GroupName = "kind", IsChecked = o.Kind == MediaKind.Animation, IsVisible = !info.IsPlaylist };

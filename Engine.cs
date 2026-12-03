@@ -208,13 +208,19 @@ public static class Engine
     static List<string> CommonArgs(bool signIn = false)
     {
         var a = new List<string> { "--encoding", "utf-8", "--no-warnings" };
-        if (!string.IsNullOrWhiteSpace(Settings.Proxy)) { a.Add("--proxy"); a.Add(Settings.Proxy.Trim()); }
+        a.AddRange(ProxyArgs());
         if (signIn && BrowserChosen) { a.Add("--cookies-from-browser"); a.Add(Settings.CookiesBrowser.Trim().ToLowerInvariant()); }
         // (youtubedl-android passes its own ffmpeg to yt-dlp.)
         var ff = Runner == null ? Ffmpeg : null;
         if (ff != null) { a.Add("--ffmpeg-location"); a.Add(Path.GetDirectoryName(ff)!); }
         return a;
     }
+
+    static List<string> ProxyArgs() =>
+        string.IsNullOrWhiteSpace(Settings.Proxy) ? new() : new() { "--proxy", Settings.Proxy.Trim() };
+
+    /// <summary>yt-dlp updating itself, through the proxy from Settings like everything else.</summary>
+    static List<string> UpdateArgs() => ProxyArgs().Append("-U").ToList();
 
     static async Task<(int code, string stdout, string stderr)> RunAsync(IEnumerable<string> args, CancellationToken ct)
     {
@@ -654,6 +660,7 @@ public static class Engine
     /// The picture gets smaller when the size leaves little room per second. A file that already fits is kept as it is.</summary>
     public static async Task ShrinkAsync(DownloadItem it, string source, bool keepSource, CancellationToken ct)
     {
+        if (Runner != null) await Runner.Ready; // phone: ffmpeg's libraries may still be unpacking
         var ff = Ffmpeg ?? throw new InvalidOperationException("Making a video smaller needs the converter (ffmpeg). Open Settings → Download engine to add it.");
         // Sites differ on what "10 MB" means; 1 MB = 1,000,000 bytes is under the limit either way.
         long limit = (long)it.Options.TargetSizeMB * 1_000_000;
@@ -938,6 +945,7 @@ public static class Engine
     /// <summary>Turns a video into an endlessly looping GIF or animated WebP next to it, with progress.</summary>
     public static async Task MakeAnimationAsync(DownloadItem it, string source, bool keepSource, CancellationToken ct)
     {
+        if (Runner != null) await Runner.Ready; // phone: ffmpeg's libraries may still be unpacking
         var ff = Ffmpeg ?? throw new InvalidOperationException("Making GIF or WebP files needs the converter (ffmpeg). Open Settings → Download engine to add it.");
         var o = it.Options;
         bool webp = o.Format == "webp";
@@ -1021,9 +1029,23 @@ public static class Engine
         var part = target + ".part";
         long existing = File.Exists(part) ? new FileInfo(part).Length : 0;
 
-        using var req = new HttpRequestMessage(HttpMethod.Get, it.Url);
-        if (existing > 0) req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(existing, null);
-        using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        async Task<HttpResponseMessage> Send(long from)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, it.Url);
+            if (from > 0) req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(from, null);
+            return await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        }
+        var first = await Send(existing);
+        // The piece already saved is as long as the file or longer (it finished just before the app stopped,
+        // or the file on the server changed): start over, or every try would fail the same way.
+        if (existing > 0 && first.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+        {
+            first.Dispose();
+            File.Delete(part);
+            existing = 0;
+            first = await Send(0);
+        }
+        using var resp = first;
         resp.EnsureSuccessStatusCode();
         bool resumed = existing > 0 && resp.StatusCode == System.Net.HttpStatusCode.PartialContent;
         if (!resumed) existing = 0;
@@ -1247,7 +1269,7 @@ public static class Engine
 
     public static async Task<string> UpdateEngineAsync(CancellationToken ct)
     {
-        var (code, o, e) = await RunAsync(new[] { "-U" }, ct);
+        var (code, o, e) = await RunAsync(UpdateArgs(), ct);
         var text = (o + "\n" + e).Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0) ?? "";
         return code == 0 ? (text.Length > 0 ? text : "Engine is up to date.") : CleanError(e);
     }
@@ -1281,7 +1303,7 @@ public static class Engine
         if (!IsOwnEngine) return null;
         try
         {
-            var (code, o, e) = await RunAsync(new[] { "-U" }, ct);
+            var (code, o, e) = await RunAsync(UpdateArgs(), ct);
             if (code != 0) return null;
             var m = System.Text.RegularExpressions.Regex.Match(o + "\n" + e, @"Updated yt-dlp to (\S+)");
             return m.Success ? m.Groups[1].Value : null;
@@ -1307,6 +1329,8 @@ public interface IYtDlpRunner
     string? FfmpegPath { get; }
     /// <summary>Settings ffmpeg needs to start, such as where its libraries are.</summary>
     IReadOnlyDictionary<string, string> FfmpegEnvironment { get; }
+    /// <summary>Done once the first-run unpacking (Python, ffmpeg's libraries) has finished.</summary>
+    Task Ready { get; }
 }
 
 public class SignInNeededException(string message, SignInProblem problem) : InvalidOperationException(message)

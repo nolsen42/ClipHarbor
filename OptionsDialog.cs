@@ -213,7 +213,8 @@ public class OptionsDialog : Dialog
         _audio.IsCheckedChanged += (_, _) => KindChanged();
         _anim.IsCheckedChanged += (_, _) => KindChanged();
         _subs.IsCheckedChanged += (_, _) => SubsChanged();
-        _format.SelectionChanged += (_, _) => { FillQuality(); ShowExt(); };
+        // (Not FillQuality: the qualities don't depend on the format, and refilling would undo a quality just picked.)
+        _format.SelectionChanged += (_, _) => ShowExt();
         if (Result.Kind == MediaKind.Audio && info?.IsDirectFile != true) _audio.IsChecked = true;
         if (Result.Kind == MediaKind.Animation) _anim.IsChecked = true;
         _subs.IsChecked = Result.Subtitles;
