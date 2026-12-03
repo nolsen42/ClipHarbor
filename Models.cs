@@ -85,6 +85,14 @@ public class DownloadItem
     public string PendingStageStem { get; set; } = "";
     /// <summary>Whether remaining staged sidecar files may overwrite existing targets on retry.</summary>
     public bool PendingStageOverwrite { get; set; }
+    /// <summary>Relative paths inside the staging folder of sidecar files (subtitles / kept video) still waiting
+    /// to move after the main video committed, so retry verifies every file before marking complete.</summary>
+    public List<string> PendingStageFiles { get; set; } = new();
+    /// <summary>Fingerprint of the options that produced the staged files, so changing format/subtitles starts fresh staging.</summary>
+    public string PendingStageSignature { get; set; } = "";
+    /// <summary>Sidecar subtitle files created by ClipHarbor for this row, so re-downloading replaces only
+    /// subtitles this row owns and preserves any hand-written/untracked subtitles on disk.</summary>
+    public List<string> SubtitleFiles { get; set; } = new();
     /// <summary>Set when converting a file already on this computer (no download).</summary>
     public string SourceFile { get; set; } = "";
     /// <summary>The site only allowed this download with the browser sign-in.</summary>

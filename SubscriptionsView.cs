@@ -63,6 +63,7 @@ public class SubscriptionsView : DockPanel
             return g;
         }, supportsRecycling: false);
         _list.DoubleTapped += async (_, _) => await EditChoices();
+        _list.SelectionChanged += (_, _) => UpdateButtons();
 
         var table = new DockPanel();
         DockPanel.SetDock(headerBar, Dock.Top);
@@ -73,6 +74,7 @@ public class SubscriptionsView : DockPanel
         _check.Click += async (_, _) => await CheckAll(manual: true);
         _edit.Click += async (_, _) => await EditChoices();
         _remove.Click += (_, _) => RemoveSelected();
+        UpdateButtons();
     }
 
     public void Rebuild()
@@ -80,9 +82,17 @@ public class SubscriptionsView : DockPanel
         var sel = Selected.ToList();
         _list.ItemsSource = null;
         _list.ItemsSource = _state.Subscriptions.ToList();
-        foreach (var s in sel) _list.SelectedItems?.Add(s);
+        foreach (var s in sel) if (_state.Subscriptions.Contains(s)) _list.SelectedItems?.Add(s);
         _empty.IsVisible = _state.Subscriptions.Count == 0;
+        UpdateButtons();
+    }
+
+    void UpdateButtons()
+    {
+        int selected = _list.SelectedItems?.Count ?? 0;
         _check.IsEnabled = !_checking && _state.Subscriptions.Count > 0;
+        _edit.IsEnabled = selected == 1;
+        _remove.IsEnabled = selected > 0;
     }
 
     IEnumerable<Subscription> Selected => _list.SelectedItems?.OfType<Subscription>().ToList() ?? new List<Subscription>();
@@ -249,7 +259,7 @@ public class SubscriptionsView : DockPanel
     async Task CheckAll(bool manual)
     {
         if (_checking || !Engine.HasEngine) return;
-        _checking = true; _check.IsEnabled = false; _check.Content = Ui.Content("Checking…", Icons.Retry);
+        _checking = true; UpdateButtons(); _check.Content = Ui.Content("Checking…", Icons.Retry);
         try
         {
             foreach (var s in _state.Subscriptions.ToList())

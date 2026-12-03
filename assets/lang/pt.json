@@ -388,5 +388,21 @@
   "Copied.": "Copiado.",
   "Clear finished ({0})": "Limpar concluídos ({0})",
   "Cleared from the list. The files are still in Download/ClipHarbor.": "Removidos da lista. Os arquivos continuam em Download/ClipHarbor.",
-  "Nothing finished to clear yet.": "Ainda não há nada concluído para limpar."
+  "Nothing finished to clear yet.": "Ainda não há nada concluído para limpar.",
+  "No matching downloads": "Nenhum download encontrado",
+  "Try a different search term or clear the search box.": "Tente outro termo ou limpe a caixa de busca.",
+  "Or drag and drop a link anywhere in this window.": "Ou arraste e solte um link em qualquer lugar desta janela.",
+  "New downloads appear here while they run.": "Novos downloads aparecem aqui enquanto estão em andamento.",
+  "Completed downloads stay here until you clear them.": "Downloads concluídos ficam aqui até você limpá-los.",
+  "Downloads that run into a problem show up here.": "Downloads que tiverem algum problema aparecem aqui.",
+  "No videos yet": "Ainda não há vídeos",
+  "Downloaded videos appear here.": "Os vídeos baixados aparecem aqui.",
+  "No audio yet": "Ainda não há áudios",
+  "Choose Audio only when downloading to save MP3, M4A, Opus or FLAC.": "Escolha Somente áudio ao baixar para salvar MP3, M4A, Opus ou FLAC.",
+  "Choose GIF / WebP when downloading, or right-click a finished video and choose Make a GIF.": "Escolha GIF / WebP ao baixar, ou clique com o botão direito em um vídeo concluído e escolha Criar um GIF.",
+  "Paste a playlist or channel link to download multiple videos at once.": "Cole o link de uma playlist ou canal para baixar vários vídeos de uma vez.",
+  "per download · 0 = unlimited": "por download · 0 = sem limite",
+  "private or age-restricted videos": "vídeos privados ou com restrição de idade",
+  "Start hidden in the system tray at sign-in": "Iniciar oculto na bandeja do sistema ao entrar",
+  "Start hidden in the menu bar at sign-in": "Iniciar oculto na barra de menus ao entrar"
 }

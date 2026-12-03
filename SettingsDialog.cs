@@ -32,7 +32,7 @@ public class SettingsDialog : Dialog
     readonly CheckBox _hwEncode = new() { Content = "Use GPU to shrink videos faster" };
     readonly NumericUpDown _subHours = new() { Minimum = 0, Maximum = 168, Width = 120, FormatString = "0", Increment = 1 };
     readonly CheckBox _background = new() { Content = $"Keep running in the {(Platform.IsMac ? "menu bar" : "system tray")} when I close the window" };
-    readonly CheckBox _login = new() { Content = "Start ClipHarbor when I sign in to this computer (hidden, in the " + (Platform.IsMac ? "menu bar)" : "tray)") };
+    readonly CheckBox _login = new() { Content = "Start hidden in the " + (Platform.IsMac ? "menu bar" : "system tray") + " at sign-in" };
     readonly TextBlock _engineStatus = new() { TextWrapping = TextWrapping.Wrap };
     readonly ProgressBar _engineBar = new() { Classes = { "thin" }, Minimum = 0, Maximum = 1, Width = 300, HorizontalAlignment = HorizontalAlignment.Left, IsVisible = false };
     readonly TextBox _enginePath = new() { Watermark = "Found automatically" };
@@ -108,7 +108,7 @@ public class SettingsDialog : Dialog
         _language.SelectedIndex = Math.Max(0, Array.FindIndex(Lang.Choices, c => c.code == (s.Language ?? "")));
         Row(general, "Language", _language, "after restarting ClipHarbor");
         _parallel.Value = Math.Clamp(s.MaxConcurrent, 1, 32);
-        Row(general, "Downloads at the same time", _parallel, "no cap");
+        Row(general, "Downloads at the same time", _parallel);
         _template.Text = s.FileNameTemplate;
         Row(general, "File names", _template);
         // The codes stay left to right; in a right-to-left language they line up under the box's right edge.
@@ -128,7 +128,7 @@ public class SettingsDialog : Dialog
         _limit.Value = amount;
         _limitUnit.SelectionChanged += (_, _) => _limit.Increment = _limitUnit.SelectedIndex == 1 ? 100 : 1;
         var limitRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _limit, _limitUnit } };
-        Row(downloading, "Speed limit", limitRow, "for each download · 0 = no limit");
+        Row(downloading, "Speed limit", limitRow, "per download · 0 = unlimited");
         _connections.Value = Math.Clamp(s.Connections, 1, 16);
         ToolTip.SetTip(_connections, "Many sites (Twitch, X, Reddit, Vimeo, livestreams) send a video in small pieces;\nthis many are downloaded at once. Normal YouTube videos come in one piece, so it changes little there.\nNot used while a speed limit is set.");
         Row(downloading, "Connections per download", _connections, "for sites that send video in pieces");
@@ -137,7 +137,7 @@ public class SettingsDialog : Dialog
         _cookies.Width = Platform.IsWindows ? 220 : 160;
         _cookies.ItemsSource = BrowserList.Select(b => b.name).ToList();
         _cookies.SelectedIndex = Math.Max(0, Array.IndexOf(Browsers, s.CookiesBrowser ?? ""));
-        Row(downloading, "Use sign-in from browser", _cookies, "for private or age-restricted videos");
+        Row(downloading, "Use sign-in from browser", _cookies, "private or age-restricted videos");
         _sponsor.SelectedIndex = Math.Max(0, Array.IndexOf(SponsorModes, s.SponsorBlock ?? ""));
         ToolTip.SetTip(_sponsor, "Uses SponsorBlock (sponsor.ajay.app), where viewers mark paid promotions, self-promotion\nand \"like and subscribe\" reminders in YouTube videos. Needs the converter (ffmpeg).\nNot used when downloading only part of a video.");
         Row(downloading, "SponsorBlock", _sponsor, "skip sponsors in YouTube videos");
@@ -219,7 +219,7 @@ public class SettingsDialog : Dialog
         cancel.Click += (_, _) => Close(false);
 
         var footer = new Border { Classes = { "bar" }, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(24, 12), Child = Buttons(cancel, ok) };
-        var dock = new DockPanel { Width = 740 };
+        var dock = new DockPanel { Width = 780 };
         DockPanel.SetDock(footer, Dock.Bottom);
         dock.Children.Add(footer);
         dock.Children.Add(tabs);
@@ -285,6 +285,7 @@ public class SettingsDialog : Dialog
         var y = Engine.YtDlp; var f = Engine.Ffmpeg;
         _engineStatus.Classes.Set("warn", y == null);
         _engineStatus.Classes.Set("bad", false);
+        _install.Classes.Set("accent", y == null || f == null);
         if (y == null)
         {
             _engineStatus.Text = $"The download engine isn't installed yet. It's free and open source (yt-dlp, with ffmpeg for high quality and audio). Press Install to get it — {Engine.InstallSize}.";

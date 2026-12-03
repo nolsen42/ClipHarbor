@@ -71,8 +71,6 @@ public class MainWindow : Window
         _subs = new SubscriptionsView(state, this) { IsVisible = false };
 
         _list.Source = state.Items;
-        _list.EmptyTitle = "Copy a video link, then press Paste Link";
-        _list.EmptyHint = DefaultHint;
         _list.ActionClicked += OnRowAction;
         _list.Opened += it => { if (it.Status == ItemStatus.Done) OpenFile(it); };
         _list.MenuRequested += () => BuildMenu().Open(_list.List);
@@ -526,18 +524,17 @@ public class MainWindow : Window
             "playlists" => i => i.Playlist.Length > 0,
             _ => _ => true,
         };
-        _list.EmptyTitle = key switch
+        (_list.EmptyIcon, _list.EmptyTitle, _list.EmptyHint) = key switch
         {
-            "active" => "Nothing downloading right now",
-            "done" => "No finished downloads yet",
-            "failed" => "Everything went fine",
-            "playlists" => "No playlist downloads yet",
-            "gifs" => "No GIFs yet",
-            _ => "Copy a video link, then press Paste Link",
+            "active" => (Icons.Download, "Nothing downloading right now", "New downloads appear here while they run."),
+            "done" => (Icons.Check, "No finished downloads yet", "Completed downloads stay here until you clear them."),
+            "failed" => (Icons.Check, "Everything went fine", "Downloads that run into a problem show up here."),
+            "video" => (Icons.Video, "No videos yet", "Downloaded videos appear here."),
+            "audio" => (Icons.Music, "No audio yet", "Choose Audio only when downloading to save MP3, M4A, Opus or FLAC."),
+            "gifs" => (Icons.Image, "No GIFs yet", "Choose GIF / WebP when downloading, or right-click a finished video and choose Make a GIF."),
+            "playlists" => (Icons.Playlist, "No playlist downloads yet", "Paste a playlist or channel link to download multiple videos at once."),
+            _ => (Icons.Download, "Copy a video link, then press Paste Link", "Or drag and drop a link anywhere in this window."),
         };
-        _list.EmptyHint = key == "gifs"
-            ? "Choose GIF / WebP when you download a clip, or right-click a finished video and choose Make a GIF."
-            : DefaultHint;
         _list.Rebuild();
         if (subs) _subs.Rebuild();
     }
@@ -1156,7 +1153,8 @@ public class MainWindow : Window
                 foreach (var i in sel.Where(i => i.Status == ItemStatus.Done))
                 {
                     if (!string.IsNullOrEmpty(i.FilePath)) i.RedownloadTarget = i.FilePath;
-                    i.PendingStageStem = ""; i.PendingStageOverwrite = false;
+                    Engine.CleanupRedownloadStage(i);
+                    i.PendingStageStem = ""; i.PendingStageOverwrite = false; i.PendingStageSignature = ""; i.PendingStageFiles.Clear();
                     i.Status = ItemStatus.Queued; i.FilePath = ""; i.Progress = 0; i.DoneBytes = 0; i.Message = ""; i.ResumeValidator = ""; i.ForceRedownload = true;
                 }
                 Changed();
@@ -1185,7 +1183,8 @@ public class MainWindow : Window
                     if (_running.TryGetValue(one.Id, out var c)) c.Cancel();
                     if (string.IsNullOrEmpty(one.RedownloadTarget) && !string.IsNullOrEmpty(one.FilePath)) one.RedownloadTarget = one.FilePath;
                     bool hadFile = !string.IsNullOrEmpty(one.RedownloadTarget);
-                    one.PendingStageStem = ""; one.PendingStageOverwrite = false;
+                    Engine.CleanupRedownloadStage(one);
+                    one.PendingStageStem = ""; one.PendingStageOverwrite = false; one.PendingStageSignature = ""; one.PendingStageFiles.Clear();
                     one.Options = d.Result.Clone(); one.Status = ItemStatus.Queued; one.Progress = 0; one.DoneBytes = 0; one.FilePath = ""; one.Message = ""; one.ResumeValidator = "";
                     if (hadFile) one.ForceRedownload = true;
                     Changed();
@@ -1196,8 +1195,6 @@ public class MainWindow : Window
         if (sel.Any(i => File.Exists(i.FilePath))) Add("Remove and delete file", () => _ = Remove(sel, true));
         return m;
     }
-
-    const string DefaultHint = "Videos, whole playlists, channels, audio and subtitles — as many as you like, in any quality the site offers. No limits, no account.";
 
     static readonly string[] VideoExt = { ".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv", ".ts", ".3gp", ".wmv" };
 

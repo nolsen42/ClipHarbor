@@ -834,6 +834,8 @@ public static class Engine
         string? stage = null;
         string previousFilePath = it.FilePath;
         string destFolder = TargetFolder(it);
+        string stageSig = StageOptionsSignature(it);
+        bool resumePendingCommit = false;
         if (it.ForceRedownload)
         {
             if (string.IsNullOrEmpty(it.RedownloadTarget) && !string.IsNullOrEmpty(it.FilePath) && !IsInsideAnyStage(it.FilePath))
@@ -843,6 +845,32 @@ public static class Engine
                 destFolder = origDir;
             Directory.CreateDirectory(destFolder);
             stage = RedownloadStageDir(it, destFolder);
+            // Only resume a sidecar-only commit when options are unchanged and every recorded pending file still
+            // exists in stage (checked before creating an empty stage folder, so a vanished stage re-downloads).
+            bool sameOptions = string.IsNullOrEmpty(it.PendingStageSignature)
+                || string.Equals(it.PendingStageSignature, stageSig, StringComparison.Ordinal);
+            resumePendingCommit = sameOptions
+                && !string.IsNullOrEmpty(it.PendingStageStem)
+                && it.PendingStageFiles.Count > 0
+                && !string.IsNullOrEmpty(it.RedownloadTarget)
+                && File.Exists(it.RedownloadTarget)
+                && Directory.Exists(stage)
+                && it.PendingStageFiles.All(rel => TryResolveInside(stage, rel, out var full) && File.Exists(full));
+            if (!resumePendingCommit && Directory.Exists(stage))
+            {
+                if (!sameOptions)
+                {
+                    // Options changed (e.g. different format or subtitle languages): start with a completely clean stage.
+                    try { Directory.Delete(stage, true); } catch { }
+                }
+                else
+                {
+                    // Remove any completed leftover files from an earlier attempt (e.g. old subtitles) while keeping .part files.
+                    foreach (var old in Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories))
+                        if (!old.EndsWith(".part", StringComparison.OrdinalIgnoreCase))
+                            try { File.Delete(old); } catch { }
+                }
+            }
             Directory.CreateDirectory(stage);
         }
 
@@ -857,18 +885,10 @@ public static class Engine
         bool committed = false, retainStage = false;
         try
         {
-            // If a previous attempt already committed the main video to RedownloadTarget and only failed while
-            // moving a remaining staged sidecar (e.g. a locked/obstructed subtitle), finish those moves directly
-            // without re-downloading or creating a duplicate video copy.
-            bool resumePendingCommit = stage != null
-                && !string.IsNullOrEmpty(it.PendingStageStem)
-                && !string.IsNullOrEmpty(it.RedownloadTarget)
-                && File.Exists(it.RedownloadTarget)
-                && Directory.Exists(stage);
             if (resumePendingCommit)
             {
                 retainStage = true;
-                await CommitRemainingSidecarsAsync(it, stage!, it.RedownloadTarget, it.PendingStageStem, it.PendingStageOverwrite, ownedByOther);
+                await CommitPendingStageFilesAsync(it, stage!, it.RedownloadTarget, it.PendingStageStem, it.PendingStageOverwrite, ownedByOther);
                 committed = true;
                 it.FilePath = it.RedownloadTarget;
                 it.TotalBytes = new FileInfo(it.RedownloadTarget).Length;
@@ -877,10 +897,14 @@ public static class Engine
                 it.RedownloadTarget = "";
                 it.PendingStageStem = "";
                 it.PendingStageOverwrite = false;
+                it.PendingStageSignature = "";
+                it.PendingStageFiles.Clear();
                 return;
             }
             it.PendingStageStem = "";
             it.PendingStageOverwrite = false;
+            it.PendingStageSignature = stageSig;
+            it.PendingStageFiles.Clear();
 
             await FetchSourceAsync();
 
@@ -913,13 +937,15 @@ public static class Engine
             if (stage != null)
             {
                 retainStage = true;
-                await CommitStagedRedownloadAsync(it, stage, destFolder, keptVideoInStage, ownedByOther);
+                await CommitStagedRedownloadAsync(it, stage, destFolder, keptVideoInStage, stageSig, ownedByOther);
                 committed = true;
             }
             it.ForceRedownload = false;
             it.RedownloadTarget = "";
             it.PendingStageStem = "";
             it.PendingStageOverwrite = false;
+            it.PendingStageSignature = "";
+            it.PendingStageFiles.Clear();
         }
         catch
         {
@@ -946,9 +972,26 @@ public static class Engine
         }
     }
 
+    static bool TryResolveInside(string rootDir, string relPath, out string fullPath)
+    {
+        fullPath = "";
+        if (string.IsNullOrEmpty(relPath) || Path.IsPathRooted(relPath)) return false;
+        var combined = Path.Combine(rootDir, relPath);
+        if (!TryRelativePathInside(rootDir, combined, out _)) return false;
+        fullPath = Path.GetFullPath(combined);
+        return true;
+    }
+
+    static string StageOptionsSignature(DownloadItem it)
+    {
+        var o = it.Options;
+        var langs = string.Join(",", o.SubtitleLanguages.Select(l => l.Trim().ToLowerInvariant()));
+        return $"{o.Kind}|{o.Format}|{o.MaxHeight}|{o.TargetSizeMB}|{o.Subtitles}|{o.EmbedSubtitles}|{langs}|{o.Folder}|{o.PlaylistSubfolder}|{o.AnimationWidth}|{o.KeepVideo}|{it.FileName}|{it.ClipStart}|{it.ClipEnd}";
+    }
+
     static bool IsSubtitleExt(string ext) => ext is ".srt" or ".vtt" or ".ass" or ".lrc";
 
-    static async Task CommitStagedRedownloadAsync(DownloadItem it, string stage, string destFolder, string? keptVideoInStage, Func<string, Task<bool>>? ownedByOther)
+    static async Task CommitStagedRedownloadAsync(DownloadItem it, string stage, string destFolder, string? keptVideoInStage, string stageSig, Func<string, Task<bool>>? ownedByOther)
     {
         if (string.IsNullOrEmpty(it.FilePath) || !File.Exists(it.FilePath))
             throw new InvalidOperationException("The download finished, but its file couldn't be found to save.");
@@ -959,12 +1002,12 @@ public static class Engine
         var origStem = Path.GetFileNameWithoutExtension(mainFull);
         var videoExt = Path.GetExtension(mainFull);
         var srcDir = Path.GetDirectoryName(mainFull)!;
-        var candidateDest = Path.Combine(destFolder, rel);
-        var dstDir = Path.GetDirectoryName(candidateDest)!;
+        var defaultDest = Path.Combine(destFolder, rel);
+        var dstDir = Path.GetDirectoryName(defaultDest)!;
 
         // Collect sidecar subtitles before choosing the final basename so a subtitle-only collision
         // (e.g. existing movie.en.srt with no movie.mp4) picks a free basename for video + subtitles together.
-        var subs = new List<(string path, string suffix)>();
+        var subs = new List<(string relPath, string suffix)>();
         if (it.Options.Subtitles)
         {
             foreach (var sub in Directory.EnumerateFiles(srcDir))
@@ -972,78 +1015,84 @@ public static class Engine
                 if (SamePath(sub, mainFull)) continue;
                 var ext = Path.GetExtension(sub).ToLowerInvariant();
                 if (!IsSubtitleExt(ext)) continue;
+                if (!TryRelativePathInside(stage, sub, out var subRel)) continue;
                 var (_, suffix) = SplitSubtitleName(Path.GetFileName(sub), origStem, origStem);
-                subs.Add((sub, suffix));
+                subs.Add((subRel, suffix));
             }
         }
 
-        // Only overwrite in place when SkipExisting is off, or when replacing this row's known original file.
-        // Without a known RedownloadTarget, pick a free basename so an untracked existing file is never clobbered.
-        bool canOverwriteMain = !Settings.SkipExisting
-            || (!string.IsNullOrEmpty(it.RedownloadTarget) && SamePath(candidateDest, it.RedownloadTarget));
-        var dest = await MoveGroupMainAsync(mainFull, dstDir, origStem, videoExt, subs.Select(s => s.suffix).ToList(), canOverwriteMain, ownedByOther);
+        // For an explicit re-download in the same folder and format (including previously numbered files such as
+        // "movie (2).mp4"), target the row's recorded RedownloadTarget first and check that it's still safe to replace.
+        bool replaceRecorded = !string.IsNullOrEmpty(it.RedownloadTarget)
+            && Path.GetDirectoryName(it.RedownloadTarget) is { Length: > 0 } recDir
+            && SamePath(recDir, dstDir)
+            && string.Equals(Path.GetExtension(it.RedownloadTarget), videoExt, StringComparison.OrdinalIgnoreCase);
+        var primaryDest = replaceRecorded ? it.RedownloadTarget : defaultDest;
+        bool canOverwriteMain = !Settings.SkipExisting || replaceRecorded;
+        var dest = await MoveGroupMainAsync(mainFull, dstDir, primaryDest, origStem, videoExt, subs.Select(s => s.suffix).ToList(), canOverwriteMain, ownedByOther);
 
-        bool renamed = !SamePath(dest, candidateDest);
+        bool renamed = !SamePath(dest, primaryDest);
         bool canOverwriteSub = !Settings.SkipExisting || (canOverwriteMain && !renamed);
         it.FilePath = dest;
         it.TotalBytes = new FileInfo(dest).Length;
         it.RedownloadTarget = dest;
         it.PendingStageStem = origStem;
         it.PendingStageOverwrite = canOverwriteSub;
-
+        it.PendingStageSignature = stageSig;
+        it.PendingStageFiles.Clear();
         if (keptVideoInStage != null && File.Exists(keptVideoInStage) && TryRelativePathInside(stage, keptVideoInStage, out var kRel))
-        {
-            var kCandidate = Path.Combine(destFolder, kRel);
-            bool canOverwriteKept = !Settings.SkipExisting || SamePath(kCandidate, dest);
-            await MoveIntoDestinationAsync(Path.GetFullPath(keptVideoInStage), kCandidate, canOverwriteKept, ownedByOther);
-        }
-        await CommitSidecarSubtitlesAsync(subs.Select(s => s.path), dstDir, origStem, Path.GetFileNameWithoutExtension(dest), canOverwriteSub, ownedByOther);
+            it.PendingStageFiles.Add(kRel);
+        foreach (var s in subs) it.PendingStageFiles.Add(s.relPath);
+
+        if (it.PendingStageFiles.Count > 0)
+            await CommitPendingStageFilesAsync(it, stage, dest, origStem, canOverwriteSub, ownedByOther);
     }
 
-    /// <summary>Finishes moving any staged sidecar files (subtitles or kept video) left over from a previous
-    /// attempt whose main video was already saved to <paramref name="committedDest"/>.</summary>
-    static async Task CommitRemainingSidecarsAsync(DownloadItem it, string stage, string committedDest, string origStem, bool canOverwriteSub, Func<string, Task<bool>>? ownedByOther)
+    /// <summary>Moves every recorded pending sidecar file from <paramref name="stage"/> into the video's destination
+    /// folder, removing each entry only after its move succeeds so a missing or obstructed file never silently passes.
+    /// With SkipExisting enabled, existing subtitles are only overwritten when this row created them.</summary>
+    static async Task CommitPendingStageFilesAsync(DownloadItem it, string stage, string committedDest, string origStem, bool canOverwriteSub, Func<string, Task<bool>>? ownedByOther)
     {
         var dstDir = Path.GetDirectoryName(committedDest)!;
         var finalStem = Path.GetFileNameWithoutExtension(committedDest);
-        var remainingSubs = new List<string>();
-        foreach (var f in Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories))
+        foreach (var rel in it.PendingStageFiles.ToList())
         {
-            var ext = Path.GetExtension(f).ToLowerInvariant();
-            if (ext == ".part") continue;
-            if (it.Options.Subtitles && IsSubtitleExt(ext)) remainingSubs.Add(f);
-            else if (it.Options.Kind == MediaKind.Animation && it.Options.KeepVideo && TryRelativePathInside(stage, f, out var kRel))
+            if (!TryResolveInside(stage, rel, out var fullSrc) || !File.Exists(fullSrc))
+                throw new FileNotFoundException("A staged sidecar file is missing and couldn't be saved.", rel);
+            var ext = Path.GetExtension(fullSrc).ToLowerInvariant();
+            if (IsSubtitleExt(ext))
             {
-                var kCandidate = Path.Combine(dstDir, Path.GetFileName(kRel));
-                await MoveIntoDestinationAsync(Path.GetFullPath(f), kCandidate, !Settings.SkipExisting, ownedByOther);
+                var (subStem, subSuffix) = SplitSubtitleName(Path.GetFileName(fullSrc), origStem, finalStem);
+                var expectedDest = Path.Combine(dstDir, subStem + subSuffix);
+                bool ownedByThisRow = it.SubtitleFiles.Any(p => SamePath(p, expectedDest));
+                bool allowOverwriteThisSub = !Settings.SkipExisting || (canOverwriteSub && ownedByThisRow);
+                var movedSub = await MoveWithSuffixAsync(fullSrc, dstDir, subStem, subSuffix, allowOverwriteThisSub, ownedByOther);
+                if (!it.SubtitleFiles.Any(p => SamePath(p, movedSub))) it.SubtitleFiles.Add(movedSub);
             }
+            else
+            {
+                var kCandidate = Path.Combine(dstDir, Path.GetFileName(fullSrc));
+                bool canOverwriteKept = !Settings.SkipExisting || SamePath(kCandidate, committedDest);
+                await MoveIntoDestinationAsync(fullSrc, kCandidate, canOverwriteKept, ownedByOther);
+            }
+            it.PendingStageFiles.Remove(rel);
         }
-        await CommitSidecarSubtitlesAsync(remainingSubs, dstDir, origStem, finalStem, canOverwriteSub, ownedByOther);
+        if (it.PendingStageFiles.Count > 0)
+            throw new InvalidOperationException("Not all staged files could be saved.");
     }
 
-    static async Task CommitSidecarSubtitlesAsync(IEnumerable<string> subPaths, string dstDir, string origStem, string finalStem, bool canOverwriteSub, Func<string, Task<bool>>? ownedByOther)
-    {
-        foreach (var sub in subPaths)
-        {
-            if (!File.Exists(sub)) continue;
-            var (subStem, subSuffix) = SplitSubtitleName(Path.GetFileName(sub), origStem, finalStem);
-            await MoveWithSuffixAsync(sub, dstDir, subStem, subSuffix, canOverwriteSub, ownedByOther);
-        }
-    }
-
-    /// <summary>Moves the staged main video into <paramref name="dir"/>. When overwriting is not allowed, picks the
-    /// first basename (<c>stem</c>, <c>stem (2)</c>, …) where both the video AND all of its matching sidecar subtitle
-    /// paths are free, so a subtitle-only collision never pairs the new video with unrelated captions.</summary>
-    static async Task<string> MoveGroupMainAsync(string src, string dir, string stem, string ext, List<string> subSuffixes, bool allowOverwrite, Func<string, Task<bool>>? ownedByOther)
+    /// <summary>Moves the staged main video into <paramref name="dir"/>. When overwriting is allowed and safe,
+    /// replaces <paramref name="primaryDest"/>; otherwise picks the first free basename (<c>baseStem</c>,
+    /// <c>baseStem (2)</c>, …) where both the video AND all of its matching sidecar subtitle paths are free.</summary>
+    static async Task<string> MoveGroupMainAsync(string src, string dir, string primaryDest, string baseStem, string ext, List<string> subSuffixes, bool allowOverwrite, Func<string, Task<bool>>? ownedByOther)
     {
         Directory.CreateDirectory(dir);
-        var primary = Path.Combine(dir, stem + ext);
-        if (allowOverwrite && (ownedByOther == null || !await ownedByOther(primary)))
+        if (allowOverwrite && (ownedByOther == null || !await ownedByOther(primaryDest)))
         {
-            File.Move(src, primary, true);
-            return primary;
+            File.Move(src, primaryDest, true);
+            return primaryDest;
         }
-        var candidateStem = stem;
+        var candidateStem = baseStem;
         for (int n = 2; ; n++)
         {
             var videoPath = Path.Combine(dir, candidateStem + ext);
@@ -1065,8 +1114,8 @@ public static class Engine
                 try { File.Move(src, videoPath); return videoPath; }
                 catch (IOException) when (File.Exists(videoPath) && n < 10000) { }
             }
-            if (n >= 10000) throw new IOException("Couldn't find a free filename for " + stem + ext);
-            candidateStem = $"{stem} ({n})";
+            if (n >= 10000) throw new IOException("Couldn't find a free filename for " + baseStem + ext);
+            candidateStem = $"{baseStem} ({n})";
         }
     }
 
@@ -1493,14 +1542,56 @@ public static class Engine
     static async Task YtDlpDownloadAsync(DownloadItem it, CancellationToken ct, string? folderOverride = null)
     {
         var started = DateTime.UtcNow;
+        var preSubs = folderOverride == null && it.Options.Subtitles ? SnapshotSubtitles(TargetFolder(it)) : null;
         try { await YtDlpWithSignInAsync(it, ct, folderOverride); }
         catch (Exception e) when (!ct.IsCancellationRequested && folderOverride == null && OthersFile(it, e.Message.Contains("Permission denied")) is { } other)
         {
             RemoveLeftovers(other, started);
             await AgainUnderFreeName(it, other, ct);
+            RecordNewSubtitles(it, preSubs, started);
             return;
         }
         if (folderOverride == null && OthersFile(it, false) is { } skipped) { RemoveLeftovers(skipped, started); await AgainUnderFreeName(it, skipped, ct); }
+        if (folderOverride == null) RecordNewSubtitles(it, preSubs, started);
+    }
+
+    static Dictionary<string, DateTime> SnapshotSubtitles(string dir)
+    {
+        var map = new Dictionary<string, DateTime>(Platform.IsLinux ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        if (!Directory.Exists(dir)) return map;
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(dir))
+                if (IsSubtitleExt(Path.GetExtension(f).ToLowerInvariant()))
+                    map[Path.GetFullPath(f)] = File.GetLastWriteTimeUtc(f);
+        }
+        catch { }
+        return map;
+    }
+
+    static void RecordNewSubtitles(DownloadItem it, Dictionary<string, DateTime>? preSubs, DateTime started)
+    {
+        if (!it.Options.Subtitles || string.IsNullOrEmpty(it.FilePath) || !File.Exists(it.FilePath)) return;
+        var dir = Path.GetDirectoryName(Path.GetFullPath(it.FilePath));
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        var stem = Path.GetFileNameWithoutExtension(it.FilePath);
+        var cmp = Platform.IsLinux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        bool sameDir = SamePath(dir, TargetFolder(it));
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(dir))
+            {
+                if (!IsSubtitleExt(Path.GetExtension(f).ToLowerInvariant())) continue;
+                var name = Path.GetFileName(f);
+                if (!(name.Length > stem.Length && name.StartsWith(stem, cmp) && name[stem.Length] == '.')) continue;
+                var full = Path.GetFullPath(f);
+                var mtime = File.GetLastWriteTimeUtc(full);
+                if (preSubs != null && preSubs.TryGetValue(full, out var prev) && prev == mtime) continue;
+                if (!sameDir && mtime < started.AddSeconds(-2)) continue;
+                if (!it.SubtitleFiles.Any(p => SamePath(p, full))) it.SubtitleFiles.Add(full);
+            }
+        }
+        catch { }
     }
 
     /// <summary>The thumbnail and notes this run wrote next to a file it then couldn't use.</summary>

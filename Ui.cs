@@ -37,6 +37,7 @@ public static class Icons
     public static readonly Geometry Edit = G("M4.5 19.5h4l10-10-4-4-10 10z M13 7l4 4");
     public static readonly Geometry Clear = Trash;
     public static readonly Geometry More = G("M5.5 12h.01 M12 12h.01 M18.5 12h.01");
+    public static readonly Geometry Search = G("M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M16 16l4 4");
 }
 
 /// <summary>A line icon that takes its colour from the text around it.</summary>

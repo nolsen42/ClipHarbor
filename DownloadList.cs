@@ -24,11 +24,30 @@ public class DownloadList : Panel
     readonly ObservableCollection<DownloadItem> _view = new();
     public readonly ListBox List = new() { SelectionMode = SelectionMode.Multiple };
     readonly StackPanel _empty = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Spacing = 10, Margin = new Thickness(40, 0, 40, 60) };
+    readonly Icon _emptyIcon = new(Icons.Download, 40) { Classes = { "brand" }, Stroke = 1.6 };
     readonly TextBlock _emptyTitle = Ui.Text("", "title");
     readonly TextBlock _emptyHint = Ui.Text("", "sub");
+    string _baseEmptyTitle = "";
+    string _baseEmptyHint = "";
+    Geometry _baseEmptyIcon = Icons.Download;
+    string? _shownEmptyTitle;
+    string? _shownEmptyHint;
 
-    public string EmptyTitle { set => _emptyTitle.Text = value; }
-    public string EmptyHint { set => _emptyHint.Text = value; }
+    public string EmptyTitle { set { _baseEmptyTitle = value; UpdateEmpty(); } }
+    public string EmptyHint { set { _baseEmptyHint = value; UpdateEmpty(); } }
+    public Geometry EmptyIcon { set { _baseEmptyIcon = value; UpdateEmpty(); } }
+
+    void UpdateEmpty()
+    {
+        bool searching = Search.Trim().Length > 0;
+        var icon = searching ? Icons.Search : _baseEmptyIcon;
+        var title = searching ? "No matching downloads" : _baseEmptyTitle;
+        var hint = searching ? "Try a different search term or clear the search box." : _baseEmptyHint;
+        if (!ReferenceEquals(_emptyIcon.Data, icon)) _emptyIcon.Data = icon;
+        if (_shownEmptyTitle != title) { _shownEmptyTitle = title; _emptyTitle.Text = title; }
+        if (_shownEmptyHint != hint) { _shownEmptyHint = hint; _emptyHint.Text = hint; }
+        _emptyHint.IsVisible = hint.Length > 0;
+    }
 
     public DownloadList()
     {
@@ -46,7 +65,7 @@ public class DownloadList : Panel
         var circle = new Border
         {
             Classes = { "empty" }, Width = 96, Height = 96, CornerRadius = new CornerRadius(48), HorizontalAlignment = HorizontalAlignment.Center,
-            Child = new Icon(Icons.Download, 40) { Classes = { "brand" }, Stroke = 1.6 },
+            Child = _emptyIcon,
             Margin = new Thickness(0, 0, 0, 8),
         };
         _emptyTitle.HorizontalAlignment = HorizontalAlignment.Center;
@@ -100,6 +119,7 @@ public class DownloadList : Panel
             List.AutoScrollToSelectedItem = autoScroll;
         }
         _empty.IsVisible = _view.Count == 0;
+        if (_empty.IsVisible) UpdateEmpty();
         RowView.RefreshAll();
     }
 

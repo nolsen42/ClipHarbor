@@ -388,5 +388,21 @@
   "Copied.": "تم النسخ.",
   "Clear finished ({0})": "مسح المكتملة ({0})",
   "Cleared from the list. The files are still in Download/ClipHarbor.": "أُزيلت من القائمة. الملفات ما زالت في Download/ClipHarbor.",
-  "Nothing finished to clear yet.": "لا يوجد شيء مكتمل لمسحه بعد."
+  "Nothing finished to clear yet.": "لا يوجد شيء مكتمل لمسحه بعد.",
+  "No matching downloads": "لا توجد تنزيلات مطابقة",
+  "Try a different search term or clear the search box.": "جرّب كلمة بحث أخرى أو امسح مربع البحث.",
+  "Or drag and drop a link anywhere in this window.": "أو اسحب رابطًا وأفلته في أي مكان في هذه النافذة.",
+  "New downloads appear here while they run.": "تظهر التنزيلات الجديدة هنا أثناء تشغيلها.",
+  "Completed downloads stay here until you clear them.": "تبقى التنزيلات المكتملة هنا حتى تمسحها.",
+  "Downloads that run into a problem show up here.": "تظهر هنا التنزيلات التي واجهت مشكلة.",
+  "No videos yet": "لا توجد فيديوهات بعد",
+  "Downloaded videos appear here.": "تظهر الفيديوهات المنزّلة هنا.",
+  "No audio yet": "لا توجد ملفات صوتية بعد",
+  "Choose Audio only when downloading to save MP3, M4A, Opus or FLAC.": "اختر «صوت فقط» عند التنزيل لحفظ MP3 أو M4A أو Opus أو FLAC.",
+  "Choose GIF / WebP when downloading, or right-click a finished video and choose Make a GIF.": "اختر GIF / WebP عند التنزيل، أو انقر بزر الفأرة الأيمن على فيديو مكتمل واختر «صنع GIF».",
+  "Paste a playlist or channel link to download multiple videos at once.": "الصق رابط قائمة تشغيل أو قناة لتنزيل عدة فيديوهات دفعة واحدة.",
+  "per download · 0 = unlimited": "لكل تنزيل · 0 = بلا حد",
+  "private or age-restricted videos": "فيديوهات خاصة أو مقيّدة بالعمر",
+  "Start hidden in the system tray at sign-in": "البدء مخفيًا في شريط النظام عند تسجيل الدخول",
+  "Start hidden in the menu bar at sign-in": "البدء مخفيًا في شريط القوائم عند تسجيل الدخول"
 }

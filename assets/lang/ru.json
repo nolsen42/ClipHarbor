@@ -390,5 +390,21 @@
   "Copied.": "Скопировано.",
   "Clear finished ({0})": "Убрать готовые ({0})",
   "Cleared from the list. The files are still in Download/ClipHarbor.": "Убрано из списка. Файлы остались в Download/ClipHarbor.",
-  "Nothing finished to clear yet.": "Пока нечего убирать: готовых загрузок нет."
+  "Nothing finished to clear yet.": "Пока нечего убирать: готовых загрузок нет.",
+  "No matching downloads": "Подходящих загрузок не найдено",
+  "Try a different search term or clear the search box.": "Попробуйте другой запрос или очистите строку поиска.",
+  "Or drag and drop a link anywhere in this window.": "Или перетащите ссылку в любое место этого окна.",
+  "New downloads appear here while they run.": "Новые загрузки появляются здесь, пока они идут.",
+  "Completed downloads stay here until you clear them.": "Готовые загрузки остаются здесь, пока вы их не уберёте.",
+  "Downloads that run into a problem show up here.": "Здесь появляются загрузки, с которыми возникла проблема.",
+  "No videos yet": "Пока нет видео",
+  "Downloaded videos appear here.": "Скачанные видео появляются здесь.",
+  "No audio yet": "Пока нет аудио",
+  "Choose Audio only when downloading to save MP3, M4A, Opus or FLAC.": "Выберите «Только аудио» при скачивании, чтобы сохранить MP3, M4A, Opus или FLAC.",
+  "Choose GIF / WebP when downloading, or right-click a finished video and choose Make a GIF.": "Выберите GIF / WebP при скачивании или нажмите правой кнопкой на готовом видео и выберите «Сделать GIF».",
+  "Paste a playlist or channel link to download multiple videos at once.": "Вставьте ссылку на плейлист или канал, чтобы скачать сразу несколько видео.",
+  "per download · 0 = unlimited": "на загрузку · 0 = без ограничений",
+  "private or age-restricted videos": "закрытые видео или с ограничением по возрасту",
+  "Start hidden in the system tray at sign-in": "Запускать свёрнутым в трее при входе в систему",
+  "Start hidden in the menu bar at sign-in": "Запускать свёрнутым в строке меню при входе в систему"
 }
