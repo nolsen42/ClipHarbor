@@ -404,5 +404,19 @@
   "per download · 0 = unlimited": "indirme başına · 0 = sınırsız",
   "private or age-restricted videos": "gizli veya yaş kısıtlamalı videolar",
   "Start hidden in the system tray at sign-in": "Oturum açıldığında sistem tepsisinde gizli başlat",
-  "Start hidden in the menu bar at sign-in": "Oturum açıldığında menü çubuğunda gizli başlat"
+  "Start hidden in the menu bar at sign-in": "Oturum açıldığında menü çubuğunda gizli başlat",
+  "Pause": "Duraklat",
+  "Resume": "Sürdür",
+  "Check this subscription": "Bu aboneliği kontrol et",
+  "Check selected": "Seçilenleri kontrol et",
+  "Open download folder": "İndirme klasörünü aç",
+  "That engine file wasn't found. Check the path or clear it to find one automatically.": "Bu motor dosyası bulunamadı. Yolu kontrol edin veya otomatik bulunması için temizleyin.",
+  "Engine ready — that converter file wasn't found. Check the path or clear it to find one automatically.": "Motor hazır — bu dönüştürücü dosyası bulunamadı. Yolu kontrol edin veya otomatik bulunması için temizleyin.",
+  "Those engine and converter files weren't found. Check the paths or clear them to find them automatically.": "Bu motor ve dönüştürücü dosyaları bulunamadı. Yolları kontrol edin veya otomatik bulunması için temizleyin.",
+  "The download engine isn't installed yet, and that converter file wasn't found. Correct or clear the converter path before installing.": "İndirme motoru henüz kurulu değil ve bu dönüştürücü dosyası bulunamadı. Kurmadan önce dönüştürücü yolunu düzeltin veya temizleyin.",
+  "The custom engine file wasn't found. Fix or clear the path in Settings.": "Özel motor dosyası bulunamadı. Yolu Ayarlar'dan düzeltin veya temizleyin.",
+  "The download engine isn't installed. Open Settings → Engine & About to install it.": "İndirme motoru kurulu değil. Kurmak için Ayarlar → Motor ve Hakkında bölümünü açın.",
+  "The custom download engine file wasn't found. Fix or clear its path in Settings.": "Özel indirme motoru dosyası bulunamadı. Yolunu Ayarlar'dan düzeltin veya temizleyin.",
+  "Custom engine file not found": "Özel motor dosyası bulunamadı",
+  "custom engine not found (Settings)": "özel motor bulunamadı (Ayarlar)"
 }

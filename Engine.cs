@@ -50,9 +50,9 @@ public static class Engine
     public static AppSettings Settings = new();
     public static readonly HttpClient Http = CreateHttp();
 
-    static HttpClient CreateHttp()
+    public static HttpClient CreateHttp(string? proxyOverride = null)
     {
-        var handler = new HttpClientHandler { AllowAutoRedirect = true, Proxy = new SettingsProxy(), UseProxy = true };
+        var handler = new HttpClientHandler { AllowAutoRedirect = true, Proxy = new SettingsProxy(proxyOverride), UseProxy = true };
         var h = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(30) };
         h.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ClipHarbor/1.0");
         return h;
@@ -60,15 +60,15 @@ public static class Engine
 
     /// <summary>The proxy from Settings, read on every request so a change applies right away; the system's
     /// proxy when none is set. yt-dlp gets the same one through --proxy.</summary>
-    sealed class SettingsProxy : IWebProxy
+    sealed class SettingsProxy(string? proxyOverride = null) : IWebProxy
     {
         static readonly IWebProxy SystemProxy = HttpClient.DefaultProxy;
 
         /// <summary>The proxy Settings asks for: yt-dlp's "http://user:pass@host:port" or "socks5://host:port" form,
         /// or a bare "host:port", which means http.</summary>
-        static Uri? Configured()
+        Uri? Configured()
         {
-            var s = Settings.Proxy?.Trim();
+            var s = (proxyOverride ?? Settings.Proxy)?.Trim();
             if (string.IsNullOrEmpty(s)) return null;
             if (!s.Contains("://")) s = "http://" + s;
             return Uri.TryCreate(s, UriKind.Absolute, out var u) ? u : null;
@@ -98,8 +98,13 @@ public static class Engine
 
     static string? FindTool(string name, string configured)
     {
-        // A bare name like "ffmpeg.exe" is found in the current folder; yt-dlp needs its full folder.
-        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured)) return Path.GetFullPath(configured);
+        // When the user explicitly entered a custom path, honor it strictly rather than silently
+        // falling back to a bundled/PATH copy (e.g. so a typo doesn't update the wrong engine).
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var custom = configured.Trim();
+            return File.Exists(custom) ? Path.GetFullPath(custom) : null;
+        }
         var exe = Platform.Exe(name);
         foreach (var dir in new[] { ToolsDir, AppContext.BaseDirectory })
         {
@@ -136,9 +141,17 @@ public static class Engine
 
     public static string? YtDlp { get { if (Runner != null) return null; FindTools(); return _ytDlp; } }
     public static string? Ffmpeg { get { if (Runner != null) return Runner.FfmpegPath; FindTools(); return _ffmpeg; } }
+    /// <summary>Resolves yt-dlp using an explicit custom path override (or the saved setting when null).</summary>
+    public static string? ResolveYtDlp(string? configuredOverride) =>
+        configuredOverride == null ? YtDlp : Runner != null ? null : FindTool("yt-dlp", configuredOverride.Trim());
+    /// <summary>Resolves ffmpeg using an explicit custom path override (or the saved setting when null).</summary>
+    public static string? ResolveFfmpeg(string? configuredOverride) =>
+        configuredOverride == null ? Ffmpeg : Runner != null ? Runner.FfmpegPath : FindTool("ffmpeg", configuredOverride.Trim());
     public static bool HasEngine => Runner != null || YtDlp != null;
     /// <summary>Whether yt-dlp can use ffmpeg (joining video and sound, converting, cutting).</summary>
     public static bool HasFfmpeg => Runner != null || Ffmpeg != null;
+    /// <summary>True when Settings specifies a custom yt-dlp path that does not exist on disk.</summary>
+    public static bool MissingCustomEngine => Runner == null && !string.IsNullOrWhiteSpace(Settings.EnginePath) && YtDlp == null;
 
     /// <summary>Set where yt-dlp can't be started as a program (Android, where youtubedl-android runs it).
     /// Everything else (options, progress, errors) works the same.</summary>
@@ -258,16 +271,23 @@ public static class Engine
         return a;
     }
 
-    static List<string> ProxyArgs() =>
-        string.IsNullOrWhiteSpace(Settings.Proxy) ? new() : new() { "--proxy", Settings.Proxy.Trim() };
+    static List<string> ProxyArgs(string? proxyOverride = null)
+    {
+        var p = (proxyOverride ?? Settings.Proxy)?.Trim();
+        return string.IsNullOrEmpty(p) ? new() : new() { "--proxy", p };
+    }
 
     /// <summary>yt-dlp updating itself, through the proxy from Settings like everything else.</summary>
-    static List<string> UpdateArgs() => ProxyArgs().Append("-U").ToList();
+    static List<string> UpdateArgs(string? proxyOverride = null) => ProxyArgs(proxyOverride).Append("-U").ToList();
 
-    static async Task<(int code, string stdout, string stderr)> RunAsync(IEnumerable<string> args, CancellationToken ct)
+    static async Task<(int code, string stdout, string stderr)> RunAsync(IEnumerable<string> args, CancellationToken ct, string? exeOverride = null)
     {
         if (Runner != null) return await Runner.RunAsync(args.ToList(), null, ct);
-        var exe = YtDlp ?? throw new InvalidOperationException("The download engine isn't installed yet.");
+        var configured = exeOverride ?? Settings.EnginePath;
+        var exe = (exeOverride != null ? FindTool("yt-dlp", exeOverride.Trim()) : YtDlp)
+            ?? throw new InvalidOperationException(string.IsNullOrWhiteSpace(configured)
+                ? "The download engine isn't installed yet."
+                : "That engine file wasn't found. Check the path or clear it to find one automatically.");
         ct.ThrowIfCancellationRequested();
         using var p = Process.Start(Psi(exe, args))!;
         using var reg = ct.Register(() => { try { p.Kill(true); } catch { } });
@@ -1702,7 +1722,9 @@ public static class Engine
             if (!string.IsNullOrEmpty(it.FilePath) && File.Exists(it.FilePath)) it.TotalBytes = new FileInfo(it.FilePath).Length;
             return;
         }
-        var exe = YtDlp ?? throw new InvalidOperationException("The download engine isn't installed. Open Settings → Engine to install it.");
+        var exe = YtDlp ?? throw new InvalidOperationException(MissingCustomEngine
+            ? "The custom engine file wasn't found. Fix or clear the path in Settings."
+            : "The download engine isn't installed. Open Settings → Engine & About to install it.");
         var psi = Psi(exe, BuildDownloadArgs(it, signIn, folderOverride));
         using var p = Process.Start(psi)!;
         using var reg = ct.Register(() => { try { p.Kill(true); } catch { } });
@@ -2069,19 +2091,21 @@ public static class Engine
     /// <summary>Rough size of the one-time download, for messages.</summary>
     public static string InstallSize => Platform.IsMac ? "about 100 MB" : Platform.IsLinux ? "about 200 MB" : "about 110 MB";
 
-    public static async Task InstallEngineAsync(IProgress<(string, double)> progress, bool withFfmpeg, CancellationToken ct)
+    public static async Task InstallEngineAsync(IProgress<(string, double)> progress, bool withFfmpeg, CancellationToken ct, string? proxyOverride = null, string? ffmpegPathOverride = null)
     {
+        using var customHttp = proxyOverride != null ? CreateHttp(proxyOverride) : null;
+        var http = customHttp ?? Http;
         var target = Path.Combine(ToolsDir, Platform.Exe("yt-dlp"));
-        await FetchAsync(EngineUrl, target + ".part", "Download engine", progress, ct);
+        await FetchAsync(EngineUrl, target + ".part", "Download engine", progress, ct, http);
         File.Move(target + ".part", target, true);
         Platform.MakeExecutable(target);
         ForgetTools();
-        if (withFfmpeg && !HasFfmpeg)
+        if (withFfmpeg && (ffmpegPathOverride != null ? ResolveFfmpeg(ffmpegPathOverride) == null : !HasFfmpeg))
         {
             const string label = "Video converter (ffmpeg)";
             if (Platform.IsWindows)
             {
-                await InstallWindowsFfmpegAsync(progress, ct);
+                await InstallWindowsFfmpegAsync(progress, ct, http);
             }
             else if (Platform.IsMac)
             {
@@ -2089,7 +2113,7 @@ public static class Engine
                 foreach (var tool in new[] { "ffmpeg", "ffprobe" })
                 {
                     var zip = Path.Combine(ToolsDir, tool + ".zip");
-                    await FetchAsync($"{MacFfmpegBase}{arch}/release/{tool}.zip", zip, tool == "ffmpeg" ? label : "Media reader (ffprobe)", progress, ct);
+                    await FetchAsync($"{MacFfmpegBase}{arch}/release/{tool}.zip", zip, tool == "ffmpeg" ? label : "Media reader (ffprobe)", progress, ct, http);
                     progress.Report(("Unpacking video converter…", 1));
                     await Task.Run(() => ExtractFromZip(zip, tool), ct);
                     File.Delete(zip);
@@ -2098,7 +2122,7 @@ public static class Engine
             else
             {
                 var archive = Path.Combine(ToolsDir, "ffmpeg.tar.xz");
-                await FetchAsync(FfmpegBase + (Platform.IsArm ? "ffmpeg-master-latest-linuxarm64-gpl.tar.xz" : "ffmpeg-master-latest-linux64-gpl.tar.xz"), archive, label, progress, ct);
+                await FetchAsync(FfmpegBase + (Platform.IsArm ? "ffmpeg-master-latest-linuxarm64-gpl.tar.xz" : "ffmpeg-master-latest-linux64-gpl.tar.xz"), archive, label, progress, ct, http);
                 progress.Report(("Unpacking video converter…", 1));
                 await ExtractFromTarXzAsync(archive, ct, "ffmpeg", "ffprobe");
                 File.Delete(archive);
@@ -2111,7 +2135,7 @@ public static class Engine
     /// <summary>Windows uses the "shared" ffmpeg build: ffmpeg.exe and ffprobe.exe share one set of library
     /// files (DLLs) instead of each carrying its own copy, which halves the download and the space used.
     /// Everything is unpacked to a side folder first and swapped in with rollback, so a failure leaves the old copy working.</summary>
-    static async Task InstallWindowsFfmpegAsync(IProgress<(string, double)> progress, CancellationToken ct)
+    static async Task InstallWindowsFfmpegAsync(IProgress<(string, double)> progress, CancellationToken ct, HttpClient? http = null)
     {
         var id = Guid.NewGuid().ToString("N")[..8];
         var zip = Path.Combine(ToolsDir, $"ffmpeg-{id}.zip");
@@ -2124,7 +2148,7 @@ public static class Engine
             foreach (var stale in Directory.EnumerateDirectories(ToolsDir, "ffmpeg-old-*"))
                 try { Directory.Delete(stale, true); } catch { }
 
-            await FetchAsync(FfmpegBase + "ffmpeg-master-latest-win64-gpl-shared.zip", zip, "Video converter (ffmpeg)", progress, ct);
+            await FetchAsync(FfmpegBase + "ffmpeg-master-latest-win64-gpl-shared.zip", zip, "Video converter (ffmpeg)", progress, ct, http);
             progress.Report(("Unpacking video converter…", 1));
             await Task.Run(() =>
             {
@@ -2249,9 +2273,9 @@ public static class Engine
         finally { try { Directory.Delete(tmp, true); } catch { } }
     }
 
-    static async Task FetchAsync(string url, string dest, string label, IProgress<(string, double)> progress, CancellationToken ct)
+    static async Task FetchAsync(string url, string dest, string label, IProgress<(string, double)> progress, CancellationToken ct, HttpClient? http = null)
     {
-        using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var resp = await (http ?? Http).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
         resp.EnsureSuccessStatusCode();
         long total = resp.Content.Headers.ContentLength ?? 0;
         await using var src = await resp.Content.ReadAsStreamAsync(ct);
@@ -2265,9 +2289,9 @@ public static class Engine
         }
     }
 
-    public static async Task<string> UpdateEngineAsync(CancellationToken ct)
+    public static async Task<string> UpdateEngineAsync(CancellationToken ct, string? proxyOverride = null, string? enginePathOverride = null)
     {
-        var (code, o, e) = await RunAsync(UpdateArgs(), ct);
+        var (code, o, e) = await RunAsync(UpdateArgs(proxyOverride), ct, enginePathOverride);
         var text = (o + "\n" + e).Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0) ?? "";
         return code == 0 ? (text.Length > 0 ? text : "Engine is up to date.") : CleanError(e);
     }
@@ -2309,10 +2333,10 @@ public static class Engine
         catch { return null; }
     }
 
-    public static async Task<string> EngineVersionAsync()
+    public static async Task<string> EngineVersionAsync(string? enginePathOverride = null)
     {
-        if (!HasEngine) return "";
-        try { var (_, o, _) = await RunAsync(new[] { "--version" }, CancellationToken.None); return o.Trim(); }
+        if (Runner == null && ResolveYtDlp(enginePathOverride) == null) return "";
+        try { var (_, o, _) = await RunAsync(new[] { "--version" }, CancellationToken.None, enginePathOverride); return o.Trim(); }
         catch { return ""; }
     }
 }

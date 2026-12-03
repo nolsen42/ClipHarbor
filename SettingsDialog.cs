@@ -55,6 +55,14 @@ public class SettingsDialog : Dialog
     /// <summary>A newer ClipHarbor found with "Check now"; the main window offers it after Settings closes.</summary>
     public UpdateInfo? FoundUpdate { get; private set; }
     CancellationTokenSource? _cts;
+    bool _busyEngine;
+    int _engineRefreshSeq;
+    string? _versionedEnginePath;
+    string _cachedEngineVersion = "";
+
+    string LiveProxy => (_proxy.Text ?? "").Trim();
+    string LiveEnginePath => (_enginePath.Text ?? "").Trim();
+    string LiveFfmpegPath => (_ffPath.Text ?? "").Trim();
 
     // Only browsers that exist on this system. On Windows, Chrome-based browsers lock their sign-ins away
     // from other programs, so Firefox comes first and the rest are marked.
@@ -172,6 +180,8 @@ public class SettingsDialog : Dialog
         engineAbout.Children.Add(_autoEngine);
         _enginePath.Text = s.EnginePath; PathRow(engineAbout, $"Engine file ({Platform.Exe("yt-dlp")})", _enginePath, $"Choose {Platform.Exe("yt-dlp")}");
         _ffPath.Text = s.FfmpegPath; PathRow(engineAbout, $"Converter file ({Platform.Exe("ffmpeg")})", _ffPath, $"Choose {Platform.Exe("ffmpeg")}");
+        _enginePath.TextChanged += (_, _) => RefreshEngine();
+        _ffPath.TextChanged += (_, _) => RefreshEngine();
         _install.Click += async (_, _) => await Install();
         _update.Click += async (_, _) => await UpdateEngine();
 
@@ -245,7 +255,7 @@ public class SettingsDialog : Dialog
                 _appStatus.Text = "Checking…";
                 try
                 {
-                    FoundUpdate = await Updater.CheckAsync(CancellationToken.None);
+                    FoundUpdate = await Updater.CheckAsync(CancellationToken.None, LiveProxy);
                     _appStatus.Text = FoundUpdate == null
                         ? $"Version {Updater.CurrentText}. You have the latest version."
                         : $"Version {FoundUpdate.Version.ToString(3)} is available (you have {Updater.CurrentText}).";
@@ -282,47 +292,125 @@ public class SettingsDialog : Dialog
 
     async void RefreshEngine()
     {
-        var y = Engine.YtDlp; var f = Engine.Ffmpeg;
-        _engineStatus.Classes.Set("warn", y == null);
+        if (_busyEngine) return;
+        int seq = ++_engineRefreshSeq;
+        var enginePath = LiveEnginePath;
+        var ffPath = LiveFfmpegPath;
+        var y = Engine.ResolveYtDlp(enginePath);
+        var f = Engine.ResolveFfmpeg(ffPath);
+        bool customEngineMissing = enginePath.Length > 0 && y == null;
+        bool customFfmpegMissing = ffPath.Length > 0 && f == null;
+
+        _engineStatus.Classes.Set("warn", y == null || customFfmpegMissing);
         _engineStatus.Classes.Set("bad", false);
-        _install.Classes.Set("accent", y == null || f == null);
-        if (y == null)
+
+        if (customEngineMissing)
         {
-            _engineStatus.Text = $"The download engine isn't installed yet. It's free and open source (yt-dlp, with ffmpeg for high quality and audio). Press Install to get it — {Engine.InstallSize}.";
-            _install.Content = "Install engine"; _update.IsEnabled = false;
+            _engineStatus.Text = customFfmpegMissing
+                ? "Those engine and converter files weren't found. Check the paths or clear them to find them automatically."
+                : "That engine file wasn't found. Check the path or clear it to find one automatically.";
+            _install.Content = "Install engine";
+            _install.Classes.Set("accent", false);
+            _install.IsEnabled = false;
+            _update.IsEnabled = false;
             return;
         }
+
+        if (y == null)
+        {
+            _engineStatus.Text = customFfmpegMissing
+                ? "The download engine isn't installed yet, and that converter file wasn't found. Correct or clear the converter path before installing."
+                : $"The download engine isn't installed yet. It's free and open source (yt-dlp, with ffmpeg for high quality and audio). Press Install to get it — {Engine.InstallSize}.";
+            _install.Content = "Install engine";
+            _install.Classes.Set("accent", !customFfmpegMissing);
+            _install.IsEnabled = !customFfmpegMissing;
+            _update.IsEnabled = false;
+            return;
+        }
+
         _update.IsEnabled = true;
-        _install.Content = f == null ? "Add converter" : "Reinstall";
-        _engineStatus.Text = "Engine ready" + (f == null ? " — converter (ffmpeg) missing: 1080p+ and MP3 need it." : " with converter.");
-        var v = await Engine.EngineVersionAsync();
-        if (v.Length > 0) _engineStatus.Text = Lang.T(Engine.Ffmpeg == null ? "Engine ready — converter (ffmpeg) missing: 1080p+ and MP3 need it." : "Engine ready with converter.") + "  " + Lang.T("Version {0}.", v);
+        _install.IsEnabled = !customFfmpegMissing;
+        _install.Content = f == null && !customFfmpegMissing ? "Add converter" : "Reinstall";
+        _install.Classes.Set("accent", f == null && !customFfmpegMissing);
+
+        string BaseStatus(string? ffResolved) =>
+            customFfmpegMissing
+                ? "Engine ready — that converter file wasn't found. Check the path or clear it to find one automatically."
+                : ffResolved == null
+                    ? "Engine ready — converter (ffmpeg) missing: 1080p+ and MP3 need it."
+                    : "Engine ready with converter.";
+
+        if (_versionedEnginePath == y && _cachedEngineVersion.Length > 0)
+        {
+            _engineStatus.Text = Lang.T(BaseStatus(f)) + "  " + Lang.T("Version {0}.", _cachedEngineVersion);
+            return;
+        }
+
+        _engineStatus.Text = BaseStatus(f);
+        var v = await Engine.EngineVersionAsync(enginePath);
+        if (seq != _engineRefreshSeq || _busyEngine) return;
+        _versionedEnginePath = y;
+        _cachedEngineVersion = v;
+        if (v.Length > 0) _engineStatus.Text = Lang.T(BaseStatus(Engine.ResolveFfmpeg(ffPath))) + "  " + Lang.T("Version {0}.", v);
+    }
+
+    void RestoreEngineButtons()
+    {
+        var enginePath = LiveEnginePath;
+        var ffPath = LiveFfmpegPath;
+        var y = Engine.ResolveYtDlp(enginePath);
+        var f = Engine.ResolveFfmpeg(ffPath);
+        bool customEngineMissing = enginePath.Length > 0 && y == null;
+        bool customFfmpegMissing = ffPath.Length > 0 && f == null;
+        _install.IsEnabled = !customEngineMissing && !customFfmpegMissing;
+        _update.IsEnabled = y != null;
     }
 
     async Task Install()
     {
-        _cts = new CancellationTokenSource();
+        if (_busyEngine) return;
+        _busyEngine = true;
+        ++_engineRefreshSeq;
+        _versionedEnginePath = null; _cachedEngineVersion = "";
+        using var cts = _cts = new CancellationTokenSource();
         _install.IsEnabled = _update.IsEnabled = false;
         _engineBar.IsVisible = true;
         _engineStatus.Classes.Set("warn", false);
         var prog = new Progress<(string text, double frac)>(p => { _engineStatus.Text = p.text; _engineBar.Value = Math.Clamp(p.frac, 0, 1); });
         bool failed = false;
-        try { await Engine.InstallEngineAsync(prog, true, _cts.Token); }
+        try { await Engine.InstallEngineAsync(prog, true, cts.Token, LiveProxy, LiveFfmpegPath); }
         catch (OperationCanceledException) { return; }
         catch (Exception ex) { _engineStatus.Text = "Couldn't install: " + ex.Message; _engineStatus.Classes.Set("bad", true); failed = true; }
-        _engineBar.IsVisible = false;
-        _install.IsEnabled = true;
+        finally
+        {
+            if (_cts == cts) _cts = null;
+            _busyEngine = false;
+            _engineBar.IsVisible = false;
+            RestoreEngineButtons();
+        }
         if (!failed) RefreshEngine();
-        else _update.IsEnabled = Engine.YtDlp != null; // a failed reinstall leaves the engine that was there
     }
 
     async Task UpdateEngine()
     {
-        _update.IsEnabled = false;
+        if (_busyEngine) return;
+        _busyEngine = true;
+        ++_engineRefreshSeq;
+        _versionedEnginePath = null; _cachedEngineVersion = "";
+        using var cts = _cts = new CancellationTokenSource();
+        _install.IsEnabled = _update.IsEnabled = false;
+        _engineStatus.Classes.Set("warn", false);
+        _engineStatus.Classes.Set("bad", false);
         _engineStatus.Text = "Checking for a newer engine…";
-        try { _engineStatus.Text = await Engine.UpdateEngineAsync(CancellationToken.None); }
+        try { _engineStatus.Text = await Engine.UpdateEngineAsync(cts.Token, LiveProxy, LiveEnginePath); }
+        catch (OperationCanceledException) { return; }
         catch (Exception ex) { _engineStatus.Text = ex.Message; }
-        _update.IsEnabled = true;
+        finally
+        {
+            if (_cts == cts) _cts = null;
+            _busyEngine = false;
+            RestoreEngineButtons();
+        }
     }
 
     /// <summary>Reads a saved limit like "500K" or "2M" (older versions let any of these be typed) as an amount and unit.</summary>

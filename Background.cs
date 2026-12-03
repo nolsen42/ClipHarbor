@@ -36,6 +36,20 @@ public static class SingleInstance
 
     static string LockPath => Path.Combine(Platform.DataDir, $".instance-{SanitizedUser}.lock");
 
+    static string FormatPipeName(string suffix)
+    {
+        var name = "ClipHarbor-" + SanitizedUser + suffix;
+        // In a Flatpak each start may get its own /tmp, where the pipe usually lives; this folder is
+        // shared by every copy of the app.
+        if (Platform.IsFlatpak && Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } run
+            && Environment.GetEnvironmentVariable("FLATPAK_ID") is { Length: > 0 } id && Directory.Exists(Path.Combine(run, "app", id)))
+            return Path.Combine(run, "app", id, name);
+        return name;
+    }
+
+    static string HashSuffix(string s) =>
+        "-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..12];
+
     static string PipeName
     {
         get
@@ -44,16 +58,21 @@ public static class SingleInstance
             var norm = string.IsNullOrEmpty(dataDir) ? "" : NormalizePath(dataDir);
             // A separate data folder (used for testing) is a separate app.
             // (string.GetHashCode differs between runs, so use a fixed checksum.)
-            var suffix = norm.Length == 0 || norm == NormalizePath(DefaultDataDir)
-                ? ""
-                : "-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(norm)))[..12];
-            var name = "ClipHarbor-" + SanitizedUser + suffix;
-            // In a Flatpak each start may get its own /tmp, where the pipe usually lives; this folder is
-            // shared by every copy of the app.
-            if (Platform.IsFlatpak && Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } run
-                && Environment.GetEnvironmentVariable("FLATPAK_ID") is { Length: > 0 } id && Directory.Exists(Path.Combine(run, "app", id)))
-                return Path.Combine(run, "app", id, name);
-            return name;
+            var suffix = norm.Length == 0 || norm == NormalizePath(DefaultDataDir) ? "" : HashSuffix(norm);
+            return FormatPipeName(suffix);
+        }
+    }
+
+    /// <summary>1.9 hashed CLIPHARBOR_DATA_DIR verbatim (without normalizing case, trailing slashes, or default-dir).
+    /// Returns that pipe name only when it differs from <see cref="PipeName"/>.</summary>
+    static string? LegacyPipeName
+    {
+        get
+        {
+            var dataDir = Environment.GetEnvironmentVariable("CLIPHARBOR_DATA_DIR");
+            if (string.IsNullOrEmpty(dataDir)) return null;
+            var legacy = FormatPipeName(HashSuffix(dataDir));
+            return string.Equals(legacy, PipeName, StringComparison.Ordinal) ? null : legacy;
         }
     }
 
@@ -81,6 +100,20 @@ public static class SingleInstance
         }
     }
 
+    static bool FinishAcquire(IList<string> messages)
+    {
+        // Older versions (e.g. 1.9) listen on the handoff pipe without holding the new lock file,
+        // and hashed CLIPHARBOR_DATA_DIR verbatim. Check for a legacy listener while holding the lock
+        // and before starting our own server; if the handoff succeeds, release the lock and exit.
+        if (TryHandOff(messages, 150) || (LegacyPipeName is { } legacy && TryHandOffTo(legacy, messages, 150)))
+        {
+            Release();
+            return false;
+        }
+        StartServer();
+        return true;
+    }
+
     /// <summary>Claims the per-user, per-data-directory lock and starts accepting hand-offs right away.
     /// Returns true when this copy owns the lock and should start; returns false when another copy already
     /// owns it (after waiting for its pipe and handing off <paramref name="messages"/>).</summary>
@@ -88,8 +121,9 @@ public static class SingleInstance
     {
         var list = messages as IList<string> ?? messages.ToList();
         var first = TryAcquireLock();
-        if (first == LockResult.Acquired) { StartServer(); return true; }
-        if (first == LockResult.Unavailable) return !TryHandOff(list);
+        if (first == LockResult.Acquired) return FinishAcquire(list);
+        if (first == LockResult.Unavailable)
+            return !(TryHandOff(list) || (LegacyPipeName is { } legacy && TryHandOffTo(legacy, list, 400)));
 
         // Another copy holds the lock — it may still be starting up and hasn't bound its pipe yet.
         var deadline = Environment.TickCount64 + waitMs;
@@ -97,19 +131,23 @@ public static class SingleInstance
         {
             if (TryHandOff(list, 250)) return false;
             var retry = TryAcquireLock();
-            if (retry == LockResult.Acquired) { StartServer(); return true; }
-            if (retry == LockResult.Unavailable) return !TryHandOff(list);
+            if (retry == LockResult.Acquired) return FinishAcquire(list);
+            if (retry == LockResult.Unavailable)
+                return !(TryHandOff(list) || (LegacyPipeName is { } legacy && TryHandOffTo(legacy, list, 400)));
             if (Environment.TickCount64 >= deadline) return false;
             Thread.Sleep(100);
         }
     }
 
     /// <summary>True when another copy is running and took the message, so this one should exit.</summary>
-    public static bool TryHandOff(IEnumerable<string> messages, int timeoutMs = 400)
+    public static bool TryHandOff(IEnumerable<string> messages, int timeoutMs = 400) =>
+        TryHandOffTo(PipeName, messages, timeoutMs);
+
+    static bool TryHandOffTo(string pipeName, IEnumerable<string> messages, int timeoutMs)
     {
         try
         {
-            using var c = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
+            using var c = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
             c.Connect(timeoutMs);
             using var w = new StreamWriter(c, new UTF8Encoding(false));
             w.Write(string.Join("\n", messages));

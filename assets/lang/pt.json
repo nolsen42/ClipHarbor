@@ -404,5 +404,19 @@
   "per download · 0 = unlimited": "por download · 0 = sem limite",
   "private or age-restricted videos": "vídeos privados ou com restrição de idade",
   "Start hidden in the system tray at sign-in": "Iniciar oculto na bandeja do sistema ao entrar",
-  "Start hidden in the menu bar at sign-in": "Iniciar oculto na barra de menus ao entrar"
+  "Start hidden in the menu bar at sign-in": "Iniciar oculto na barra de menus ao entrar",
+  "Pause": "Pausar",
+  "Resume": "Retomar",
+  "Check this subscription": "Verificar esta assinatura",
+  "Check selected": "Verificar selecionadas",
+  "Open download folder": "Abrir pasta de download",
+  "That engine file wasn't found. Check the path or clear it to find one automatically.": "Esse arquivo do mecanismo não foi encontrado. Verifique o caminho ou limpe-o para encontrar automaticamente.",
+  "Engine ready — that converter file wasn't found. Check the path or clear it to find one automatically.": "Mecanismo pronto — esse arquivo do conversor não foi encontrado. Verifique o caminho ou limpe-o para encontrar automaticamente.",
+  "Those engine and converter files weren't found. Check the paths or clear them to find them automatically.": "Esses arquivos do mecanismo e do conversor não foram encontrados. Verifique os caminhos ou limpe-os para encontrar automaticamente.",
+  "The download engine isn't installed yet, and that converter file wasn't found. Correct or clear the converter path before installing.": "O mecanismo de download ainda não está instalado e esse arquivo do conversor não foi encontrado. Corrija ou limpe o caminho do conversor antes de instalar.",
+  "The custom engine file wasn't found. Fix or clear the path in Settings.": "O arquivo personalizado do mecanismo não foi encontrado. Corrija ou limpe o caminho em Configurações.",
+  "The download engine isn't installed. Open Settings → Engine & About to install it.": "O mecanismo de download não está instalado. Abra Configurações → Mecanismo e Sobre para instalá-lo.",
+  "The custom download engine file wasn't found. Fix or clear its path in Settings.": "O arquivo personalizado do mecanismo de download não foi encontrado. Corrija ou limpe o caminho em Configurações.",
+  "Custom engine file not found": "Arquivo personalizado do mecanismo não encontrado",
+  "custom engine not found (Settings)": "mecanismo personalizado não encontrado (Configurações)"
 }

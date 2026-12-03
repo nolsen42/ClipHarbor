@@ -404,5 +404,19 @@
   "per download · 0 = unlimited": "por descarga · 0 = sin límite",
   "private or age-restricted videos": "videos privados o con restricción de edad",
   "Start hidden in the system tray at sign-in": "Iniciar oculto en la bandeja del sistema al iniciar sesión",
-  "Start hidden in the menu bar at sign-in": "Iniciar oculto en la barra de menús al iniciar sesión"
+  "Start hidden in the menu bar at sign-in": "Iniciar oculto en la barra de menús al iniciar sesión",
+  "Pause": "Pausar",
+  "Resume": "Reanudar",
+  "Check this subscription": "Comprobar esta suscripción",
+  "Check selected": "Comprobar seleccionadas",
+  "Open download folder": "Abrir carpeta de descarga",
+  "That engine file wasn't found. Check the path or clear it to find one automatically.": "No se encontró ese archivo del motor. Comprueba la ruta o bórrala para buscarlo automáticamente.",
+  "Engine ready — that converter file wasn't found. Check the path or clear it to find one automatically.": "Motor listo — no se encontró ese archivo del convertidor. Comprueba la ruta o bórrala para buscarlo automáticamente.",
+  "Those engine and converter files weren't found. Check the paths or clear them to find them automatically.": "No se encontraron esos archivos del motor y del convertidor. Comprueba las rutas o bórralas para buscarlos automáticamente.",
+  "The download engine isn't installed yet, and that converter file wasn't found. Correct or clear the converter path before installing.": "El motor de descarga aún no está instalado y no se encontró ese archivo del convertidor. Corrige o borra la ruta del convertidor antes de instalar.",
+  "The custom engine file wasn't found. Fix or clear the path in Settings.": "No se encontró el archivo personalizado del motor. Corrige o borra la ruta en Ajustes.",
+  "The download engine isn't installed. Open Settings → Engine & About to install it.": "El motor de descarga no está instalado. Abre Ajustes → Motor y Acerca de para instalarlo.",
+  "The custom download engine file wasn't found. Fix or clear its path in Settings.": "No se encontró el archivo personalizado del motor de descarga. Corrige o borra su ruta en Ajustes.",
+  "Custom engine file not found": "Archivo del motor personalizado no encontrado",
+  "custom engine not found (Settings)": "motor personalizado no encontrado (Ajustes)"
 }

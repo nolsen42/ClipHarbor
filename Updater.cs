@@ -43,11 +43,13 @@ public static class Updater
         : "ClipHarbor-linux-" + (Platform.IsArm ? "arm64" : "x64") + (Platform.AppImage != null ? ".AppImage" : ".tar.gz");
 
     /// <summary>Asks GitHub for the latest release. Returns it if it's newer than this copy, otherwise null.</summary>
-    public static async Task<UpdateInfo?> CheckAsync(CancellationToken ct)
+    public static async Task<UpdateInfo?> CheckAsync(CancellationToken ct, string? proxyOverride = null)
     {
+        using var customHttp = proxyOverride != null ? Engine.CreateHttp(proxyOverride) : null;
+        var http = customHttp ?? Engine.Http;
         using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Repo}/releases/latest");
         req.Headers.Accept.ParseAdd("application/vnd.github+json");
-        using var resp = await Engine.Http.SendAsync(req, ct);
+        using var resp = await http.SendAsync(req, ct);
         if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return null; // no releases yet
         resp.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));

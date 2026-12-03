@@ -247,10 +247,12 @@ public class MainWindow : Window
         ShowBanner($"ClipHarbor {u.Version.ToString(3)} is available. You have {Updater.CurrentText}.", "Update now", () => _ = UpdateNowAsync());
     }
 
-    async Task UpdateNowAsync()
+    /// <summary>Asks to install <see cref="_update"/> and restarts into it. Returns true if ClipHarbor is restarting
+    /// (or took over an in-progress update to restart once it finishes); false if the app stays open.</summary>
+    async Task<bool> UpdateNowAsync()
     {
-        if (_readyProgram != null) { RestartIntoUpdate(hidden: false); return; }
-        if (_update is not { } u || (_updating && !_quietUpdating)) return;
+        if (_readyProgram != null) { RestartIntoUpdate(hidden: false); return true; }
+        if (_update is not { } u || (_updating && !_quietUpdating)) return false;
         var exe = Platform.AppPath ?? "";
         var notes = u.Notes.Trim();
         if (notes.Length > 800) notes = notes[..800].TrimEnd() + "…";
@@ -259,11 +261,11 @@ public class MainWindow : Window
             + (canInstall
                 ? "ClipHarbor will download the update, restart, and carry on. Running downloads pause and continue afterwards."
                 : "ClipHarbor can't replace itself where it's installed, so the download page will open instead.");
-        if (!await Dialog.Ask(this, $"Update to ClipHarbor {u.Version.ToString(3)}", text, canInstall ? "Update" : "Open download page", "Not now")) return;
-        if (!canInstall) { Platform.Open(u.PageUrl); return; }
+        if (!await Dialog.Ask(this, $"Update to ClipHarbor {u.Version.ToString(3)}", text, canInstall ? "Update" : "Open download page", "Not now")) return false;
+        if (!canInstall) { Platform.Open(u.PageUrl); return false; }
 
         // A background update may have finished or started while the confirmation dialog was open.
-        if (_readyProgram != null) { RestartIntoUpdate(hidden: false); return; }
+        if (_readyProgram != null) { RestartIntoUpdate(hidden: false); return true; }
         if (_updating)
         {
             if (_quietUpdating)
@@ -271,8 +273,9 @@ public class MainWindow : Window
                 _showQuietUpdate = _restartAfterQuietUpdate = true;
                 if (_lastQuietProgress is { } lp) ShowBannerProgress(FormatUpdateProgress(lp.text, lp.frac), lp.frac, lp.frac <= 0);
                 else ShowBannerProgress(InitialUpdateText(u), 0, indeterminate: true);
+                return true;
             }
-            return;
+            return false;
         }
 
         _updating = true;
@@ -298,18 +301,21 @@ public class MainWindow : Window
             Updater.Launch(program);
             Close();
             _shutdown();
+            return true;
         }
         catch (OperationCanceledException)
         {
             active = false;
             _updating = false;
             HideBanner();
+            return false;
         }
         catch (Exception ex)
         {
             active = false;
             _updating = false;
             ShowBanner("Couldn't update: " + ex.Message, "Open download page", () => Platform.Open(u.PageUrl), true);
+            return false;
         }
         finally
         {
@@ -383,7 +389,7 @@ public class MainWindow : Window
         _smartEdit.Width = _smartEdit.Height = 34;
         _smartEdit.Click += async (_, _) => await EditSmart();
         _settings.Click += async (_, _) => await OpenSettings();
-        _search.TextChanged += (_, _) => { _list.Search = _search.Text ?? ""; _list.Rebuild(); };
+        _search.TextChanged += (_, _) => { _list.Search = _search.Text ?? ""; if (_subs.IsVisible && _list.Search.Length > 0) Navigate("all"); else _list.Rebuild(); };
 
         var top = _top = new Grid { ColumnDefinitions = new ColumnDefinitions("220,Auto,Auto,*,Auto,Auto"), Height = 64 };
         top.Children.Add(brand);
@@ -464,10 +470,12 @@ public class MainWindow : Window
 
     /// <summary>Whether the banner is the "install the engine" one (its text is translated, so it can't be recognized by it).</summary>
     bool _setupBanner;
+    Func<Task>? _pendingEngineResume;
 
     void HideBanner()
     {
         _setupBanner = _waitingForEngine = false;
+        _pendingEngineResume = null;
         _bannerBar.IsVisible = false;
         _bannerBar.IsIndeterminate = false;
         _bannerBar.Classes.Set("finishing", false);
@@ -478,6 +486,7 @@ public class MainWindow : Window
     void ShowBanner(string text, string? button, Action? action, bool warn = false)
     {
         _setupBanner = _waitingForEngine = false;
+        _pendingEngineResume = null;
         _bannerBar.IsVisible = false;
         _bannerBar.IsIndeterminate = false;
         _bannerBar.Classes.Set("finishing", false);
@@ -493,6 +502,7 @@ public class MainWindow : Window
     void ShowBannerProgress(string text, double frac, bool indeterminate = false)
     {
         _setupBanner = false;
+        _pendingEngineResume = null;
         _banner.Classes.Set("warn", false);
         _bannerBtn.IsVisible = false;
         _bannerAction = null;
@@ -687,13 +697,11 @@ public class MainWindow : Window
             var why = await AnalyzeAndQueue(urls[i], preset, quiet: true, Lang.T("Looking at link {0} of {1}…", i + 1, urls.Count), batch.Token);
             if (why == EngineMissing)
             {
-                // Keep all unprocessed links and the batch's chosen preset so installing the engine resumes them.
+                // Keep all unprocessed links and the batch's chosen preset so installing/fixing the engine resumes them.
                 var remaining = urls.GetRange(i, urls.Count - i);
                 var batchPreset = preset.Clone();
                 if (_batchCts == batch) _batchCts = null;
-                ShowBanner($"To download from video sites, install the free download engine first (one time, {Engine.InstallSize}).",
-                    "Install now", () => _ = InstallEngine(() => AddBatch(remaining, batchPreset)), true);
-                _setupBanner = _waitingForEngine = true;
+                ShowMissingEngineBanner(() => AddBatch(remaining, batchPreset));
                 return;
             }
             if (why != null) failed.Add((urls[i], why));
@@ -732,12 +740,10 @@ public class MainWindow : Window
             {
                 if (counter != null) return EngineMissing;
                 var savedPreset = preset?.Clone();
-                ShowBanner($"To download from video sites, install the free download engine first (one time, {Engine.InstallSize}).",
-                    "Install now", () => _ = InstallEngine(() => AnalyzeAndQueue(
-                        url,
-                        savedPreset ?? (_state.Settings.SmartMode ? _state.Settings.SmartOptions : null),
-                        savedPreset != null ? quiet : _state.Settings.SmartMode)), true);
-                _setupBanner = _waitingForEngine = true;
+                ShowMissingEngineBanner(() => AnalyzeAndQueue(
+                    url,
+                    savedPreset ?? (_state.Settings.SmartMode ? _state.Settings.SmartOptions : null),
+                    savedPreset != null ? quiet : _state.Settings.SmartMode));
                 return EngineMissing;
             }
             catch (SignInNeededException ex)
@@ -820,9 +826,11 @@ public class MainWindow : Window
 
     async Task InstallEngine(Func<Task>? resumeAfter)
     {
+        if (Engine.MissingCustomEngine) { ShowMissingEngineBanner(resumeAfter); return; }
         if (_installingEngine) return;
         _installingEngine = true;
         _waitingForEngine = false;
+        _pendingEngineResume = null;
         bool active = true;
         ShowBannerProgress("Installing download engine — " + Lang.T("Downloading…"), 0, indeterminate: true);
         var prog = new Progress<(string text, double frac)>(p =>
@@ -846,6 +854,8 @@ public class MainWindow : Window
             active = false;
             _installingEngine = false;
             ShowBanner("Couldn't install the engine: " + ex.Message, "Try again", () => _ = InstallEngine(resumeAfter), true);
+            _setupBanner = true;
+            _pendingEngineResume = resumeAfter;
             _waitingForEngine = resumeAfter != null || _incoming.Count > 0;
         }
     }
@@ -854,18 +864,38 @@ public class MainWindow : Window
     async Task RefreshFooter()
     {
         var app = "ClipHarbor " + Updater.CurrentText;
-        if (!Engine.HasEngine) { _nav.SetFooter(app, "Download engine not installed"); return; }
+        if (!Engine.HasEngine) { _nav.SetFooter(app, Engine.MissingCustomEngine ? "Custom engine file not found" : "Download engine not installed"); return; }
         var v = await Engine.EngineVersionAsync();
         _nav.SetFooter(app, v.Length > 0 ? Lang.T("Download engine: {0}", v) : "Download engine");
     }
 
     void CheckEngineBanner()
     {
-        if (!Engine.HasEngine)
+        if (!Engine.HasEngine) ShowMissingEngineBanner(null);
+    }
+
+    void ShowMissingEngineBanner(Func<Task>? resumeAfter)
+    {
+        if (Engine.MissingCustomEngine)
         {
-            ShowBanner("One-time setup: install the free download engine to save videos from YouTube and 1,000+ other sites. Direct file links work already.", "Install engine", () => _ = InstallEngine(null), true);
+            ShowBanner("The custom download engine file wasn't found. Fix or clear its path in Settings.",
+                "Open Settings", () => _ = OpenSettings(SettingsDialog.TabEngineAbout), true);
             _setupBanner = true;
+            _pendingEngineResume = resumeAfter;
+            _waitingForEngine = resumeAfter != null;
+            return;
         }
+        if (resumeAfter == null)
+        {
+            ShowBanner("One-time setup: install the free download engine to save videos from YouTube and 1,000+ other sites. Direct file links work already.",
+                "Install engine", () => _ = InstallEngine(null), true);
+            _setupBanner = true;
+            return;
+        }
+        ShowBanner($"To download from video sites, install the free download engine first (one time, {Engine.InstallSize}).",
+            "Install now", () => _ = InstallEngine(resumeAfter), true);
+        _setupBanner = _waitingForEngine = true;
+        _pendingEngineResume = resumeAfter;
     }
 
     static string Shorten(string u) => u.Length > 70 ? u[..67] + "…" : u;
@@ -962,12 +992,35 @@ public class MainWindow : Window
             if (!StartAtLogin.Set(_state.Settings.StartAtLogin) && _state.Settings.StartAtLogin)
                 await Dialog.Info(this, "Settings", "ClipHarbor couldn't set itself to start when you sign in. Your other settings were saved.");
         }
-        if (Engine.HasEngine && _banner.IsVisible && _setupBanner) HideBanner();
-        if (d.UpdateRequested && d.FoundUpdate != null) { _update = d.FoundUpdate; await UpdateNowAsync(); }
-        else if (_readyProgram != null && d.FoundUpdate != null) ShowRestartBanner();
-        else if (d.FoundUpdate != null) { _update = d.FoundUpdate; ShowUpdateBanner(); }
-        else if (ok && d.LanguageChanged && Lang.Resolve(_state.Settings.Language) != Lang.Current)
-            ShowLanguageRestartBanner();
+        Func<Task>? resume = null;
+        bool wasWaiting = false;
+        if (Engine.HasEngine && (_setupBanner || _waitingForEngine || _pendingEngineResume != null))
+        {
+            resume = _pendingEngineResume;
+            wasWaiting = _waitingForEngine;
+            if (_banner.IsVisible && _setupBanner) HideBanner();
+            else { _setupBanner = _waitingForEngine = false; _pendingEngineResume = null; }
+        }
+        else if (!Engine.HasEngine && (!_banner.IsVisible || _setupBanner))
+            ShowMissingEngineBanner(_pendingEngineResume);
+
+        bool handledUpdate = d.UpdateRequested && d.FoundUpdate != null;
+        if (handledUpdate)
+        {
+            _update = d.FoundUpdate;
+            if (await UpdateNowAsync()) return;
+        }
+        if (resume != null && Engine.HasEngine) await resume();
+        if ((resume != null || wasWaiting) && _incoming.Count > 0 && !_quitting && !_waitingForEngine && Engine.HasEngine)
+            await EnsureIncomingDraining();
+
+        if (!handledUpdate)
+        {
+            if (_readyProgram != null && d.FoundUpdate != null) ShowRestartBanner();
+            else if (d.FoundUpdate != null) { _update = d.FoundUpdate; ShowUpdateBanner(); }
+            else if (ok && d.LanguageChanged && Lang.Resolve(_state.Settings.Language) != Lang.Current)
+                ShowLanguageRestartBanner();
+        }
     }
 
     void ShowLanguageRestartBanner()
@@ -1290,7 +1343,7 @@ public class MainWindow : Window
         if (active.Count > 0) parts.Add($"{active.Count} downloading" + (speed > 0 ? $" at {Fmt.Bytes(speed)}/s" : ""));
         if (queued > 0) parts.Add($"{queued} waiting");
         if (parts.Count == 0) parts.Add(_state.Items.Count == 0 ? "Ready" : $"{_state.Items.Count(i => i.Status == ItemStatus.Done)} of {_state.Items.Count} downloaded");
-        if (!Engine.HasEngine) parts.Add("engine not installed");
+        if (!Engine.HasEngine) parts.Add(Engine.MissingCustomEngine ? "custom engine not found (Settings)" : "engine not installed");
         else if (!Engine.HasFfmpeg) parts.Add("converter missing (Settings)");
         _status.Text = Lang.Join("   ·   ", parts);
         App.SetTrayText("ClipHarbor — " + parts[0]);

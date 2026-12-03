@@ -1,9 +1,11 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 
 namespace ClipHarbor;
 
@@ -16,10 +18,12 @@ public class SubscriptionsView : DockPanel
     readonly TextBlock _empty = new() { Text = "No subscriptions yet. Press “Add subscription” and paste a channel or playlist link.", Classes = { "sub" }, Margin = new Thickness(16, 14), TextWrapping = TextWrapping.Wrap };
     readonly Button _add = Ui.Button("Add subscription", Icons.Plus, "accent");
     readonly Button _check = Ui.Button("Check now", Icons.Retry);
+    readonly Button _toggle = Ui.Button("Pause", Icons.Pause);
     readonly Button _edit = Ui.Button("Choices…", Icons.Edit);
     readonly Button _remove = Ui.Button("Remove", Icons.Trash);
     const string Cols = "280,130,150,*";
     bool _checking;
+    Subscription? _checkingSub;
 
     public SubscriptionsView(AppState state, MainWindow main)
     {
@@ -28,11 +32,13 @@ public class SubscriptionsView : DockPanel
 
         var hint = Ui.Text("Follow a channel or playlist and new videos are downloaded for you automatically.", "sub");
         hint.TextWrapping = TextWrapping.Wrap;
-        var titles = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 16, 0), Children = { Ui.Text("Subscriptions", "title"), hint } };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top, Children = { _add, _check, _edit, _remove } };
-        var head = new DockPanel { Margin = new Thickness(20, 16, 20, 16) };
-        DockPanel.SetDock(buttons, Dock.Right);
-        head.Children.AddRange(new Control[] { buttons, titles });
+        var buttons = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, -8) };
+        foreach (var b in new[] { _add, _check, _toggle, _edit, _remove })
+        {
+            b.Margin = new Thickness(0, 0, 8, 8);
+            buttons.Children.Add(b);
+        }
+        var head = new StackPanel { Spacing = 4, Margin = new Thickness(20, 16, 20, 14), Children = { Ui.Text("Subscriptions", "title"), hint, buttons } };
         DockPanel.SetDock(head, Dock.Top);
         Children.Add(head);
 
@@ -58,12 +64,34 @@ public class SubscriptionsView : DockPanel
                 ((TextBlock)g.Children[0]).Text = Lang.Keep(s.Name.Length > 0 ? s.Name : s.Url);
                 ((TextBlock)g.Children[1]).Text = s.Options.Describe();
                 ((TextBlock)g.Children[2]).Text = s.LastChecked == default ? "Never" : Fmt.When(s.LastChecked);
-                ((TextBlock)g.Children[3]).Text = s.LastResult;
+                var result = ReferenceEquals(_checkingSub, s) ? "Checking…" : s.LastResult;
+                ((TextBlock)g.Children[3]).Text = s.Enabled
+                    ? result
+                    : result.Length > 0 ? Lang.Join(" · ", new[] { "Paused", result }) : "Paused";
+                g.Opacity = s.Enabled ? 1 : 0.6;
             };
             return g;
         }, supportsRecycling: false);
         _list.DoubleTapped += async (_, _) => await EditChoices();
         _list.SelectionChanged += (_, _) => UpdateButtons();
+        _list.ContextRequested += (_, e) =>
+        {
+            if ((e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(true)?.DataContext is Subscription clicked
+                && !(_list.SelectedItems?.Contains(clicked) ?? false))
+            {
+                _list.SelectedItems?.Clear();
+                _list.SelectedItems?.Add(clicked);
+            }
+            if (_list.SelectedItems?.Count > 0) { BuildMenu().Open(_list); e.Handled = true; }
+        };
+        _list.KeyDown += (_, e) =>
+        {
+            if ((e.Key == Key.Delete || (Platform.IsMac && e.Key == Key.Back)) && _list.SelectedItems?.Count > 0)
+            {
+                RemoveSelected();
+                e.Handled = true;
+            }
+        };
 
         var table = new DockPanel();
         DockPanel.SetDock(headerBar, Dock.Top);
@@ -72,6 +100,7 @@ public class SubscriptionsView : DockPanel
 
         _add.Click += async (_, _) => await AddSubscription();
         _check.Click += async (_, _) => await CheckAll(manual: true);
+        _toggle.Click += (_, _) => ToggleSelected();
         _edit.Click += async (_, _) => await EditChoices();
         _remove.Click += (_, _) => RemoveSelected();
         UpdateButtons();
@@ -89,10 +118,68 @@ public class SubscriptionsView : DockPanel
 
     void UpdateButtons()
     {
-        int selected = _list.SelectedItems?.Count ?? 0;
-        _check.IsEnabled = !_checking && _state.Subscriptions.Count > 0;
-        _edit.IsEnabled = selected == 1;
-        _remove.IsEnabled = selected > 0;
+        var sel = Selected.ToList();
+        _check.IsEnabled = !_checking && _state.Subscriptions.Any(s => s.Enabled);
+        _toggle.IsEnabled = sel.Count > 0;
+        bool pauseAction = sel.Count == 0 || sel.Any(s => s.Enabled);
+        _toggle.Content = Ui.Content(pauseAction ? "Pause" : "Resume", pauseAction ? Icons.Pause : Icons.Play);
+        _edit.IsEnabled = sel.Count == 1;
+        _remove.IsEnabled = sel.Count > 0;
+    }
+
+    ContextMenu BuildMenu()
+    {
+        var sel = Selected.ToList();
+        var one = sel.Count == 1 ? sel[0] : null;
+        var m = new ContextMenu();
+        void Add(string text, Action a) { var mi = new MenuItem { Header = text }; mi.Click += (_, _) => a(); m.Items.Add(mi); }
+        void Sep() { if (m.Items.Count > 0 && m.Items[^1] is not Separator) m.Items.Add(new Separator()); }
+
+        if (!_checking && Engine.HasEngine)
+            Add(one != null ? "Check this subscription" : "Check selected", () => _ = CheckSubscriptions(sel, manual: true, includePaused: true));
+        if (one != null) Add("Choices…", () => _ = EditChoices());
+        if (one != null) Add("Open page in browser", () => Platform.Open(one.Url));
+        if (one != null) Add("Copy link", () => { try { _main.Clipboard?.SetTextAsync(one.Url); } catch { } });
+        if (one != null && SubscriptionFolder(one) is { } folder && Directory.Exists(folder))
+            Add("Open download folder", () => Platform.OpenFolder(folder));
+        Sep();
+        if (sel.Any(s => s.Enabled)) Add("Pause", () => SetEnabled(sel, false));
+        if (sel.Any(s => !s.Enabled)) Add("Resume", () => SetEnabled(sel, true));
+        Sep();
+        Add("Remove", RemoveSelected);
+        return m;
+    }
+
+    static string SubscriptionFolder(Subscription s)
+    {
+        var f = string.IsNullOrWhiteSpace(s.Options.Folder) ? AppState.DefaultFolder() : s.Options.Folder;
+        if (s.Options.PlaylistSubfolder && s.Name.Length > 0)
+        {
+            var sub = Path.Combine(f, Engine.SafeName(s.Name));
+            if (Directory.Exists(sub)) return sub;
+        }
+        return f;
+    }
+
+    void ToggleSelected()
+    {
+        var sel = Selected.ToList();
+        if (sel.Count == 0) return;
+        SetEnabled(sel, enabled: !sel.Any(s => s.Enabled));
+    }
+
+    void SetEnabled(IEnumerable<Subscription> items, bool enabled)
+    {
+        bool any = false;
+        foreach (var s in items)
+        {
+            if (s.Enabled == enabled) continue;
+            s.Enabled = enabled;
+            any = true;
+        }
+        if (!any) return;
+        _main.Changed();
+        Rebuild();
     }
 
     IEnumerable<Subscription> Selected => _list.SelectedItems?.OfType<Subscription>().ToList() ?? new List<Subscription>();
@@ -101,7 +188,9 @@ public class SubscriptionsView : DockPanel
     {
         if (!Engine.HasEngine)
         {
-            await Dialog.Info(_main, "Subscriptions", "Subscriptions need the download engine. Open Settings and press Install engine first.");
+            await Dialog.Info(_main, "Subscriptions", Engine.MissingCustomEngine
+                ? "The custom download engine file wasn't found. Fix or clear its path in Settings."
+                : "Subscriptions need the download engine. Open Settings and press Install engine first.");
             return;
         }
         string clip = "";
@@ -256,33 +345,36 @@ public class SubscriptionsView : DockPanel
         return null;
     }
 
-    async Task CheckAll(bool manual)
+    Task CheckAll(bool manual) => CheckSubscriptions(_state.Subscriptions.ToList(), manual, includePaused: false);
+
+    async Task CheckSubscriptions(IReadOnlyList<Subscription> targets, bool manual, bool includePaused)
     {
         if (_checking || !Engine.HasEngine) return;
         _checking = true; UpdateButtons(); _check.Content = Ui.Content("Checking…", Icons.Retry);
         try
         {
-            foreach (var s in _state.Subscriptions.ToList())
+            foreach (var s in targets)
             {
-                if (!_state.Subscriptions.Contains(s) || !s.Enabled) continue;
+                if (!_state.Subscriptions.Contains(s) || (!includePaused && !s.Enabled)) continue;
                 if (!manual && (DateTime.Now - s.LastChecked).TotalHours < _state.Settings.SubscriptionCheckHours) continue;
-                s.LastResult = "Checking…"; Rebuild();
+                _checkingSub = s; Rebuild();
                 try
                 {
                     var (info, fresh) = await FindNewAsync(s);
-                    if (!_state.Subscriptions.Contains(s) || !s.Enabled) continue;
+                    if (!_state.Subscriptions.Contains(s) || (!includePaused && !s.Enabled)) continue;
                     foreach (var e in fresh) s.Seen.Add(e.Id);
                     if (fresh.Count > 0) _main.Queue(info, s.Options, fresh, s.Name);
                     s.LastResult = fresh.Count == 1 ? "1 new video added" : fresh.Count > 0 ? $"{fresh.Count} new videos added" : "Up to date";
                 }
-                catch (Exception ex) { if (_state.Subscriptions.Contains(s)) s.LastResult = "Problem: " + ex.Message; }
-                if (_state.Subscriptions.Contains(s)) s.LastChecked = DateTime.Now;
+                catch (Exception ex) { if (_state.Subscriptions.Contains(s) && (includePaused || s.Enabled)) s.LastResult = "Problem: " + ex.Message; }
+                finally { _checkingSub = null; }
+                if (_state.Subscriptions.Contains(s) && (includePaused || s.Enabled)) s.LastChecked = DateTime.Now;
                 Rebuild();
             }
         }
         finally
         {
-            _checking = false; _check.Content = Ui.Content("Check now", Icons.Retry);
+            _checking = false; _checkingSub = null; _check.Content = Ui.Content("Check now", Icons.Retry);
             Rebuild(); _main.Changed();
         }
     }

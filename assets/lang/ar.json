@@ -404,5 +404,19 @@
   "per download · 0 = unlimited": "لكل تنزيل · 0 = بلا حد",
   "private or age-restricted videos": "فيديوهات خاصة أو مقيّدة بالعمر",
   "Start hidden in the system tray at sign-in": "البدء مخفيًا في شريط النظام عند تسجيل الدخول",
-  "Start hidden in the menu bar at sign-in": "البدء مخفيًا في شريط القوائم عند تسجيل الدخول"
+  "Start hidden in the menu bar at sign-in": "البدء مخفيًا في شريط القوائم عند تسجيل الدخول",
+  "Pause": "إيقاف مؤقت",
+  "Resume": "استئناف",
+  "Check this subscription": "التحقق من هذا الاشتراك",
+  "Check selected": "التحقق من المحدد",
+  "Open download folder": "فتح مجلد التنزيل",
+  "That engine file wasn't found. Check the path or clear it to find one automatically.": "لم يُعثر على ملف المحرّك هذا. تحقق من المسار أو امسحه للعثور عليه تلقائيًا.",
+  "Engine ready — that converter file wasn't found. Check the path or clear it to find one automatically.": "المحرّك جاهز — لم يُعثر على ملف المحوّل هذا. تحقق من المسار أو امسحه للعثور عليه تلقائيًا.",
+  "Those engine and converter files weren't found. Check the paths or clear them to find them automatically.": "لم يُعثر على ملفّي المحرّك والمحوّل هذين. تحقق من المسارين أو امسحهما للعثور عليهما تلقائيًا.",
+  "The download engine isn't installed yet, and that converter file wasn't found. Correct or clear the converter path before installing.": "محرّك التنزيل غير مثبّت بعد، ولم يُعثر على ملف المحوّل هذا. صحّح مسار المحوّل أو امسحه قبل التثبيت.",
+  "The custom engine file wasn't found. Fix or clear the path in Settings.": "لم يُعثر على ملف المحرّك المخصّص. أصلح المسار أو امسحه في الإعدادات.",
+  "The download engine isn't installed. Open Settings → Engine & About to install it.": "محرّك التنزيل غير مثبّت. افتح الإعدادات ← المحرّك وحول لتثبيته.",
+  "The custom download engine file wasn't found. Fix or clear its path in Settings.": "لم يُعثر على ملف محرّك التنزيل المخصّص. أصلح مساره أو امسحه في الإعدادات.",
+  "Custom engine file not found": "ملف المحرّك المخصّص غير موجود",
+  "custom engine not found (Settings)": "المحرّك المخصّص غير موجود (الإعدادات)"
 }
