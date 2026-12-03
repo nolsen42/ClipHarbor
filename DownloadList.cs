@@ -9,7 +9,7 @@ using Avalonia.VisualTree;
 
 namespace ClipHarbor;
 
-public enum RowAction { None, Primary, Folder, Remove, Fix, More }
+public enum RowAction { None, Primary, Folder, Remove, Fix, More, Details }
 
 /// <summary>Scrollable list of downloads, with an empty-state message.</summary>
 public class DownloadList : Panel
@@ -61,7 +61,14 @@ public class DownloadList : Panel
 
     public IEnumerable<DownloadItem> Selected => List.SelectedItems?.OfType<DownloadItem>().ToList() ?? new List<DownloadItem>();
 
-    internal void RaiseAction(DownloadItem it, RowAction a) => ActionClicked?.Invoke(it, a);
+    /// <summary>The button (or text) that raised the last action, so a menu can open next to it.</summary>
+    public Control? ActionSource { get; private set; }
+
+    internal void RaiseAction(DownloadItem it, RowAction a, Control? source = null)
+    {
+        ActionSource = source;
+        ActionClicked?.Invoke(it, a);
+    }
 
     /// <summary>Re-applies filter and search, keeping scroll position and selection where possible.</summary>
     public void Rebuild()
@@ -93,6 +100,7 @@ public class DownloadList : Panel
         },
         RowAction.Folder => "Show in " + Platform.FileManagerName,
         RowAction.Remove => "Remove from list",
+        RowAction.More => "More",
         _ => ""
     };
 
@@ -116,7 +124,8 @@ public class RowView : Border
     readonly Button _primary = Ui.IconButton(Icons.Pause, "Pause");
     readonly Button _folder = Ui.IconButton(Icons.Folder, "Show in folder");
     readonly Button _remove = Ui.IconButton(Icons.Close, "Remove from list");
-    /// <summary>Phone only, on finished downloads: the menu that a long-press also opens (share, GIF, smaller, delete).</summary>
+    /// <summary>The item's menu, the same one a right-click (desktop) or long-press (phone) opens.
+    /// On the phone it's only on finished downloads, in place of ✕.</summary>
     readonly Button _more = Ui.IconButton(Icons.More, "More");
     readonly Button _fix = new() { Content = "Open Settings", Classes = { "link" }, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), IsVisible = false };
     DownloadItem? _item;
@@ -152,7 +161,15 @@ public class RowView : Border
         _more.IsVisible = false;
         _remove.Classes.Add("danger");
         _remove.Margin = new Thickness(6, 0, 0, 0); // a little apart, so it's not hit instead of the folder
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { _fix, _primary, _folder, _remove, _more } };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { _fix, _primary, _folder, _more, _remove } };
+
+        // A failed download's message is often longer than the row: click (or tap) it to read all of it.
+        _status.Tapped += (_, e) =>
+        {
+            if (_item?.Status != ItemStatus.Failed || _item.Message.Length == 0) return;
+            e.Handled = true;
+            _owner.RaiseAction(_item, RowAction.Details, _status);
+        };
 
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         grid.Children.Add(_thumb);
@@ -164,7 +181,7 @@ public class RowView : Border
         _folder.Click += (_, _) => { if (_item != null) _owner.RaiseAction(_item, RowAction.Folder); };
         _remove.Click += (_, _) => { if (_item != null) _owner.RaiseAction(_item, RowAction.Remove); };
         _fix.Click += (_, _) => { if (_item != null) _owner.RaiseAction(_item, RowAction.Fix); };
-        _more.Click += (_, _) => { if (_item != null) _owner.RaiseAction(_item, RowAction.More); };
+        _more.Click += (_, _) => { if (_item != null) _owner.RaiseAction(_item, RowAction.More, _more); };
         ToolTip.SetTip(_folder, DownloadList.Tooltip(new DownloadItem(), RowAction.Folder));
     }
 
@@ -234,11 +251,13 @@ public class RowView : Border
             SetClass(_statusIcon, cls);
             _statusIcon.Data = icon;
         }
-        ToolTip.SetTip(_status, it.Status == ItemStatus.Failed ? it.Message : null);
+        bool details = it.Status == ItemStatus.Failed && it.Message.Length > 0;
+        ToolTip.SetTip(_status, details ? it.Message + "\n\n" + Lang.T("Click to see the whole message and copy it.") : null);
+        _status.Cursor = details ? new Cursor(StandardCursorType.Hand) : null;
         _fix.IsVisible = !Compact && DownloadList.FixInSettings(it);
-        // Phone: a finished download gets "⋯" (its menu has Remove from list) in place of ✕.
-        _more.IsVisible = Compact && it.Status == ItemStatus.Done;
-        _remove.IsVisible = !_more.IsVisible;
+        // Desktop: "⋯" on every row, next to ✕. Phone: a finished download gets "⋯" (its menu has Remove from list) in place of ✕.
+        _more.IsVisible = !Compact || it.Status == ItemStatus.Done;
+        _remove.IsVisible = !Compact || !_more.IsVisible;
 
         ((Icon)_primary.Content!).Data = it.Status switch
         {

@@ -34,9 +34,10 @@ public class MainWindow : Window
     readonly TextBlock _status = new() { Classes = { "sub" }, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     readonly Button _paste = Ui.Button("Paste Link", Icons.Link, "accent");
     readonly ToggleButton _smart = new() { Classes = { "flat" }, Content = Ui.Content("Smart Mode", Icons.Bolt) };
+    readonly Button _smartEdit = Ui.IconButton(Icons.Edit, "Change what Smart Mode downloads");
     readonly Button _settings = Ui.IconButton(Icons.Sliders, "Settings");
     readonly TextBox _search = new() { Watermark = "Search downloads", Width = 240, VerticalAlignment = VerticalAlignment.Center };
-    CancellationTokenSource? _analyzeCts;
+    CancellationTokenSource? _analyzeCts, _batchCts;
     Action? _bannerAction;
     bool _dirty, _quitting, _workStarted;
     readonly Action _shutdown;
@@ -304,15 +305,20 @@ public class MainWindow : Window
         ToolTip.SetTip(_paste, $"Download the link you copied ({(Platform.IsMac ? "⌘" : "Ctrl+")}V)");
         ToolTip.SetTip(_smart, "One click: download right away with your saved choices");
         _paste.Click += async (_, _) => await PasteFromClipboard();
-        _smart.IsChecked = _state.Settings.SmartMode;
+        ShowSmart();
         _smart.Click += async (_, _) => await ToggleSmart();
+        _smartEdit.Classes.Add("flat");
+        _smartEdit.Width = _smartEdit.Height = 34;
+        _smartEdit.Click += async (_, _) => await EditSmart();
         _settings.Click += async (_, _) => await OpenSettings();
         _search.TextChanged += (_, _) => { _list.Search = _search.Text ?? ""; _list.Rebuild(); };
 
         var top = new Grid { ColumnDefinitions = new ColumnDefinitions("220,Auto,Auto,*,Auto,Auto"), Height = 64 };
         top.Children.Add(brand);
         Grid.SetColumn(_paste, 1); _paste.Margin = new Thickness(10, 0, 0, 0); top.Children.Add(_paste);
-        Grid.SetColumn(_smart, 2); _smart.Margin = new Thickness(10, 0, 0, 0); top.Children.Add(_smart);
+        var smart = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Children = { _smart, _smartEdit } };
+        _smartEdit.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(smart, 2); top.Children.Add(smart);
         Grid.SetColumn(_search, 4); _search.Margin = new Thickness(10, 0); top.Children.Add(_search);
         Grid.SetColumn(_settings, 5); _settings.Margin = new Thickness(0, 0, 20, 0); top.Children.Add(_settings);
         foreach (var c in new Control[] { _paste, _smart, _settings }) c.VerticalAlignment = VerticalAlignment.Center;
@@ -344,7 +350,7 @@ public class MainWindow : Window
         _bannerBtn.Margin = new Thickness(12, 0, 6, 0);
         _bannerBtn.VerticalAlignment = _bannerClose.VerticalAlignment = VerticalAlignment.Center;
         _bannerBtn.Click += (_, _) => _bannerAction?.Invoke();
-        _bannerClose.Click += (_, _) => { _analyzeCts?.Cancel(); _banner.IsVisible = false; };
+        _bannerClose.Click += (_, _) => { _batchCts?.Cancel(); _analyzeCts?.Cancel(); _banner.IsVisible = false; };
         var bannerDock = new DockPanel();
         DockPanel.SetDock(_bannerClose, Dock.Right); DockPanel.SetDock(_bannerBtn, Dock.Right);
         bannerDock.Children.AddRange(new Control[] { _bannerClose, _bannerBtn, _bannerText });
@@ -492,45 +498,84 @@ public class MainWindow : Window
             ShowBanner("That doesn't look like a link. Copy the address of a video page and try again.", null, null, true);
             return;
         }
-        if (urls.Count > 1 && !_state.Settings.SmartMode)
+        if (urls.Count == 1)
+        {
+            await AnalyzeAndQueue(urls[0], _state.Settings.SmartMode ? _state.Settings.SmartOptions : null, quiet: _state.Settings.SmartMode);
+            return;
+        }
+        var preset = _state.Settings.SmartOptions;
+        if (!_state.Settings.SmartMode)
         {
             // several links: one choice for all
             var d = new OptionsDialog(null, _state.Settings.LastOptions, $"Download {urls.Count} links");
             if (await d.ShowDialog<bool?>(this) != true) return;
             _state.Settings.LastOptions = d.Result.Clone();
-            foreach (var u in urls) await AnalyzeAndQueue(u, d.Result, quiet: true);
-            return;
+            preset = d.Result.Clone();
         }
-        foreach (var u in urls)
-            await AnalyzeAndQueue(u, _state.Settings.SmartMode ? _state.Settings.SmartOptions : null, quiet: _state.Settings.SmartMode);
+        await AddBatch(urls, preset);
     }
 
-    async Task AnalyzeAndQueue(string url, DownloadOptions? preset, bool quiet)
+    /// <summary>Several links with the same choices, one after another. ✕ on the banner stops all of them,
+    /// and the links that couldn't be read are listed at the end (not just the last one's error).</summary>
+    async Task AddBatch(List<string> urls, DownloadOptions preset)
+    {
+        _batchCts?.Cancel();
+        var batch = _batchCts = new CancellationTokenSource();
+        var failed = new List<(string url, string why)>();
+        int added = 0;
+        for (int i = 0; i < urls.Count && !batch.IsCancellationRequested; i++)
+        {
+            var why = await AnalyzeAndQueue(urls[i], preset, quiet: true, Lang.T("Looking at link {0} of {1}…", i + 1, urls.Count), batch.Token);
+            if (why != null) failed.Add((urls[i], why));
+            else if (!batch.IsCancellationRequested) added++;
+        }
+        if (_batchCts == batch) _batchCts = null;
+        if (batch.IsCancellationRequested)
+        {
+            if (!_setupBanner) ShowBanner(Lang.T("Stopped. {0} of {1} links were added.", added, urls.Count), null, null);
+            return;
+        }
+        if (failed.Count == 0) return;
+        ShowBanner(Lang.T("{0} of {1} links couldn't be read.", failed.Count, urls.Count), "Details", async () =>
+        {
+            var text = string.Join("\n\n", failed.Select(f => Shorten(f.url) + "\n" + Lang.T(f.why)));
+            if (await Dialog.Ask(this, "Links that couldn't be read", Lang.Keep(text), "Try them again", "Close"))
+                await AddBatch(failed.Select(f => f.url).ToList(), preset);
+        }, true);
+    }
+
+    /// <summary>Reads a link and adds it to the list. In a batch (counter given), errors aren't shown
+    /// but returned, so the batch can list them all at the end.</summary>
+    async Task<string?> AnalyzeAndQueue(string url, DownloadOptions? preset, bool quiet, string? counter = null, CancellationToken batch = default)
     {
         _analyzeCts?.Cancel();
-        var cts = _analyzeCts = new CancellationTokenSource();
-        ShowBanner("Looking at the link…  " + Shorten(url), null, null);
+        var cts = _analyzeCts = CancellationTokenSource.CreateLinkedTokenSource(batch);
+        ShowBanner(counter != null ? Lang.Keep(counter + "  " + Shorten(url)) : "Looking at the link…  " + Shorten(url), null, null);
         LinkInfo info;
         try { info = await Engine.AnalyzeAsync(url, cts.Token); }
-        catch (OperationCanceledException) { return; }
+        catch (OperationCanceledException) { return null; }
         catch (InvalidOperationException ex) when (ex.Message == "ENGINE_MISSING")
         {
+            // No engine: the other links would fail the same way.
+            _batchCts?.Cancel();
             ShowBanner($"To download from video sites, install the free download engine first (one time, {Engine.InstallSize}).", "Install now", () => _ = InstallEngine(url), true);
             _setupBanner = true;
-            return;
+            return null;
         }
         catch (SignInNeededException ex)
         {
+            if (counter != null) return ex.Message;
             // Settings first, then try the link again with the new sign-in choice.
             ShowBanner(ex.Message, "Open Settings", async () => { await OpenSettings(); await AnalyzeAndQueue(url, preset, quiet); }, true);
-            return;
+            return null;
         }
         catch (Exception ex)
         {
+            if (counter != null) return ex.Message;
             ShowBanner("Couldn't read that link: " + ex.Message, "Try again", () => _ = AnalyzeAndQueue(url, preset, quiet), true);
-            return;
+            return null;
         }
-        if (cts.IsCancellationRequested) return;
+        if (cts.IsCancellationRequested) return null;
         _banner.IsVisible = false;
 
         DownloadOptions opts;
@@ -545,7 +590,7 @@ public class MainWindow : Window
         else
         {
             var d = new OptionsDialog(info, preset ?? _state.Settings.LastOptions, info.IsPlaylist ? "Download playlist" : "Download");
-            if (await d.ShowDialog<bool?>(this) != true) return;
+            if (await d.ShowDialog<bool?>(this) != true) return null;
             opts = d.Result.Clone();
             entries = d.ChosenEntries;
             fileName = d.FileName;
@@ -553,6 +598,7 @@ public class MainWindow : Window
             _state.Settings.LastOptions = opts.Clone();
         }
         Queue(info, opts, entries, fileName: fileName, clipStart: clipStart, clipEnd: clipEnd);
+        return null;
     }
 
     public void Queue(LinkInfo info, DownloadOptions opts, List<PlaylistEntry> entries, string? playlistName = null, string fileName = "", double clipStart = -1, double clipEnd = -1)
@@ -626,21 +672,52 @@ public class MainWindow : Window
 
     static string Shorten(string u) => u.Length > 70 ? u[..67] + "…" : u;
 
+    /// <summary>While Smart Mode is on, its button says what links download as ("Smart Mode · MP4 · 1080p"),
+    /// with a pencil next to it to change that.</summary>
+    void ShowSmart()
+    {
+        bool on = _state.Settings.SmartMode;
+        _smart.IsChecked = on;
+        _smartEdit.IsVisible = on;
+        if (!on) { _smart.Content = Ui.Content("Smart Mode", Icons.Bolt); return; }
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        sp.Children.Add(new Icon(Icons.Bolt));
+        sp.Children.Add(new TextBlock { Text = "Smart Mode", VerticalAlignment = VerticalAlignment.Center });
+        sp.Children.Add(new TextBlock { Text = "·", Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center });
+        sp.Children.Add(new TextBlock { Text = _state.Settings.SmartOptions.Describe(), Opacity = 0.8, VerticalAlignment = VerticalAlignment.Center });
+        _smart.Content = sp;
+    }
+
+    /// <summary>Picks what Smart Mode downloads links as. False if the window was closed without saving.</summary>
+    async Task<bool> PickSmartChoices()
+    {
+        var d = new OptionsDialog(null, _state.Settings.SmartOptions, "Smart Mode choices");
+        if (await d.ShowDialog<bool?>(this) != true) return false;
+        _state.Settings.SmartOptions = d.Result.Clone();
+        return true;
+    }
+
+    async Task EditSmart()
+    {
+        if (!await PickSmartChoices()) return;
+        ShowSmart();
+        Changed();
+    }
+
     async Task ToggleSmart()
     {
         if (_smart.IsChecked == true)
         {
-            var d = new OptionsDialog(null, _state.Settings.SmartOptions, "Smart Mode choices");
-            if (await d.ShowDialog<bool?>(this) != true) { _smart.IsChecked = false; return; }
-            _state.Settings.SmartOptions = d.Result.Clone();
+            if (!await PickSmartChoices()) { _smart.IsChecked = false; return; }
             _state.Settings.SmartMode = true;
-            ShowBanner($"Smart Mode is on: links download right away as {_state.Settings.SmartOptions.Describe()}.", "Change", () => { _smart.IsChecked = true; _ = ToggleSmart(); });
+            ShowBanner($"Smart Mode is on: links download right away as {_state.Settings.SmartOptions.Describe()}.", "Change", () => _ = EditSmart());
         }
         else
         {
             _state.Settings.SmartMode = false;
             _banner.IsVisible = false;
         }
+        ShowSmart();
         Changed();
     }
 
@@ -682,8 +759,26 @@ public class MainWindow : Window
             case RowAction.Folder: ShowInFolder(it); break;
             case RowAction.Remove: _ = Remove(new[] { it }, false); break;
             case RowAction.Fix: _ = FixInSettings(it); break;
+            case RowAction.More: OpenRowMenu(it, _list.ActionSource); return;
+            case RowAction.Details: _ = ShowMessage(it); return;
         }
         Changed();
+    }
+
+    /// <summary>"⋯" on a row: the same menu as a right-click, for that row (or for all selected rows, if it's one of them).</summary>
+    void OpenRowMenu(DownloadItem it, Control? anchor)
+    {
+        if (!_list.Selected.Contains(it)) _list.List.SelectedItem = it;
+        var m = BuildMenu();
+        m.Placement = PlacementMode.BottomEdgeAlignedRight;
+        m.Open(anchor ?? _list.List);
+    }
+
+    /// <summary>The whole message of a failed download, which the row has to cut short, with a way to copy it.</summary>
+    async Task ShowMessage(DownloadItem it)
+    {
+        if (await Dialog.Ask(this, "Why it failed", it.Message, "Copy message", "Close"))
+            try { await (Clipboard?.SetTextAsync(it.Message) ?? Task.CompletedTask); } catch { }
     }
 
     /// <summary>"Open Settings" on a failed download: after the settings are saved, it tries again.</summary>
@@ -768,6 +863,7 @@ public class MainWindow : Window
         if (one != null) Add("Show in " + Platform.FileManagerName, () => ShowInFolder(one));
         if (one != null) Add("Copy link", () => { try { Clipboard?.SetTextAsync(one.Url); } catch { } });
         if (one != null) Add("Open page in browser", () => Platform.Open(one.Url));
+        if (one?.Status == ItemStatus.Failed && one.Message.Length > 0) Add("Why it failed…", () => _ = ShowMessage(one));
         Sep();
         if (sel.Any(i => i.Status is ItemStatus.Downloading or ItemStatus.Queued))
             Add("Pause", () => { foreach (var i in sel) if (i.Status is ItemStatus.Downloading or ItemStatus.Queued) Pause(i); Changed(); });
@@ -1013,6 +1109,7 @@ public class MainWindow : Window
     {
         _state.Settings.Theme = what.Contains("dark") ? "Dark" : "Light"; // screenshots don't follow this computer's setting
         App.ApplyTheme(_state.Settings.Theme);
+        if (what.Contains("smart")) { _state.Settings.SmartMode = true; ShowSmart(); }
         // Pictures for publishing can show a neutral folder instead of the real user name.
         var folder = Environment.GetEnvironmentVariable("CLIPHARBOR_PREVIEW_FOLDER") is { Length: > 0 } pf ? pf : AppState.DefaultFolder();
         var o = new DownloadOptions { Folder = folder };

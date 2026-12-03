@@ -41,7 +41,15 @@ public class PhoneView : Grid
         Avalonia.Controls.Documents.TextElement.SetFontSize(this, 15);
 
         // Header
-        var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(16, 14, 16, 10), Children = { new Logo { Width = 30, Height = 30 }, Ui.Text("ClipHarbor", "title") } };
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { new Logo { Width = 30, Height = 30 }, Ui.Text("ClipHarbor", "title") } };
+        var listMenu = Ui.IconButton(Icons.More, "More");
+        listMenu.Width = listMenu.Height = 40;
+        ((Icon)listMenu.Content!).Stroke = 3.2; // dots, not hairlines
+        listMenu.VerticalAlignment = VerticalAlignment.Center;
+        listMenu.Click += (_, _) => ShowListMenu();
+        var title = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(16, 14, 8, 10) };
+        Grid.SetColumn(listMenu, 1);
+        title.Children.AddRange(new Control[] { brand, listMenu });
 
         // Link box
         var paste = Ui.Button("Paste", Icons.Link);
@@ -381,13 +389,47 @@ public class PhoneView : Grid
             items.Add(("Make smaller for Discord…", Icons.Video, () => ShowSizeMenu(it)));
         }
         items.Add(("Remove from list", Icons.Close, () => { _state.Items.Remove(it); Changed(); }));
-        items.Add(("Delete the file", Icons.Trash, () =>
+        items.Add(("Delete the file…", Icons.Trash, () => ShowMenu("Delete this file from your phone?", new List<(string, Geometry, Action)>
         {
-            try { File.Delete(it.FilePath); } catch { }
-            _state.Items.Remove(it);
-            Changed();
-        }));
+            ("Delete", Icons.Trash, () =>
+            {
+                try { File.Delete(it.FilePath); } catch { }
+                _state.Items.Remove(it);
+                Changed();
+            }),
+            ("Cancel", Icons.Close, () => { }),
+        }, Lang.Keep(Path.GetFileName(it.FilePath) + "\n\n" + Lang.T("This can't be undone.")))));
         ShowMenu(Lang.Keep(it.Title), items);
+    }
+
+    /// <summary>A failed download's whole message (the row cuts it short), with Try again, Copy and Remove.</summary>
+    void ShowFailure(DownloadItem it)
+    {
+        ShowMenu(Lang.Keep(it.Title), new List<(string, Geometry, Action)>
+        {
+            ("Try again", Icons.Retry, () => { it.Status = ItemStatus.Queued; it.Message = ""; Changed(); }),
+            ("Copy message", Icons.Link, () =>
+            {
+                try { _ = TopLevel.GetTopLevel(this)?.Clipboard?.SetTextAsync(it.Message); Banner("Copied.", false); } catch { }
+            }),
+            ("Remove from list", Icons.Close, () => { _state.Items.Remove(it); Changed(); }),
+        }, it.Message);
+    }
+
+    /// <summary>The header's "⋯": things for the whole list.</summary>
+    void ShowListMenu()
+    {
+        int done = _state.Items.Count(i => i.Status is ItemStatus.Done or ItemStatus.Canceled);
+        var items = new List<(string, Geometry, Action)>();
+        if (done > 0)
+            items.Add((Lang.T("Clear finished ({0})", done), Icons.Check, () =>
+            {
+                _state.Items.RemoveAll(i => i.Status is ItemStatus.Done or ItemStatus.Canceled);
+                Changed();
+                Banner("Cleared from the list. The files are still in Download/ClipHarbor.", false);
+            }));
+        if (items.Count == 0) { Banner("Nothing finished to clear yet.", false); return; }
+        ShowMenu("Downloads", items);
     }
 
     /// <summary>The sizes Discord allows (the same list as the desktop app), leaving out the ones the video already fits in.</summary>
@@ -404,10 +446,16 @@ public class PhoneView : Grid
 
     /// <summary>A sheet of full-width buttons from the bottom of the screen, under a title
     /// (pass a video title through Lang.Keep so it isn't translated).</summary>
-    void ShowMenu(string title, IEnumerable<(string text, Geometry icon, Action act)> items)
+    void ShowMenu(string title, IEnumerable<(string text, Geometry icon, Action act)> items, string? detail = null)
     {
         var panel = new StackPanel { Spacing = 6 };
-        panel.Children.Add(Ui.Title(title,new TextBlock { Classes = { "bold" }, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(4, 0, 4, 8) }));
+        panel.Children.Add(Ui.Title(title,new TextBlock { Classes = { "bold" }, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(4, 0, 4, detail == null ? 8 : 2) }));
+        if (detail != null)
+            panel.Children.Add(new ScrollViewer
+            {
+                MaxHeight = 220, Margin = new Thickness(4, 0, 4, 10),
+                Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, Classes = { "sub" } },
+            });
         foreach (var (text, icon, act) in items)
         {
             var b = Ui.Button(text, icon);
@@ -442,6 +490,7 @@ public class PhoneView : Grid
     void OnAction(DownloadItem it, RowAction a)
     {
         if (a == RowAction.More) { ShowItemMenu(it); return; }
+        if (a == RowAction.Details) { ShowFailure(it); return; }
         if (a == RowAction.Remove)
         {
             if (_running.TryGetValue(it.Id, out var c)) c.Cancel();
