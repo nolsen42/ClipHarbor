@@ -516,6 +516,7 @@ public class MainWindow : Window
         catch (InvalidOperationException ex) when (ex.Message == "ENGINE_MISSING")
         {
             ShowBanner($"To download from video sites, install the free download engine first (one time, {Engine.InstallSize}).", "Install now", () => _ = InstallEngine(url), true);
+            _setupBanner = true;
             return;
         }
         catch (SignInNeededException ex)

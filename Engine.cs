@@ -613,10 +613,15 @@ public static class Engine
     public static string SafeName(string s)
     {
         var bad = BadNameChars;
-        var r = new string(s.Select(c => bad.Contains(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
-        if (r.Length > 120) r = r[..120];
+        var r = new string(s.Select(c => bad.Contains(c) ? '_' : c).ToArray()).Trim().TrimEnd(' ', '.');
+        if (r.Length > 120) r = Cut(r, 120).TrimEnd(' ', '.');
         return r.Length == 0 ? "download" : r;
     }
+
+    /// <summary>The first <paramref name="n"/> characters, one fewer if that would split an emoji (or other
+    /// two-part character) in half: half of one can't be passed on to yt-dlp.</summary>
+    static string Cut(string s, int n) =>
+        s.Length <= n ? s : s[..(char.IsHighSurrogate(s[n - 1]) ? n - 1 : n)];
 
     /// <summary>Runs one download; reports progress through the item fields. Returns when finished.</summary>
     public static async Task RunDownloadAsync(DownloadItem it, CancellationToken ct)
@@ -660,7 +665,7 @@ public static class Engine
     /// The picture gets smaller when the size leaves little room per second. A file that already fits is kept as it is.</summary>
     public static async Task ShrinkAsync(DownloadItem it, string source, bool keepSource, CancellationToken ct)
     {
-        if (Runner != null) await Runner.Ready; // phone: ffmpeg's libraries may still be unpacking
+        if (Runner != null) await Runner.Ready.WaitAsync(ct); // phone: ffmpeg's libraries may still be unpacking
         var ff = Ffmpeg ?? throw new InvalidOperationException("Making a video smaller needs the converter (ffmpeg). Open Settings → Download engine to add it.");
         // Sites differ on what "10 MB" means; 1 MB = 1,000,000 bytes is under the limit either way.
         long limit = (long)it.Options.TargetSizeMB * 1_000_000;
@@ -826,7 +831,11 @@ public static class Engine
     public static string FreeName(string dir, string name)
     {
         var stem = SafeName(name);
-        if (stem.Length > 110) stem = stem[..110].TrimEnd().TrimEnd('.');
+        if (stem.Length > 110)
+        {
+            stem = Cut(stem, 110).TrimEnd(' ', '.');
+            if (stem.Length == 0) stem = "download";
+        }
         for (int n = 2; ; n++)
         {
             var free = $"{stem} ({n})";
@@ -945,7 +954,7 @@ public static class Engine
     /// <summary>Turns a video into an endlessly looping GIF or animated WebP next to it, with progress.</summary>
     public static async Task MakeAnimationAsync(DownloadItem it, string source, bool keepSource, CancellationToken ct)
     {
-        if (Runner != null) await Runner.Ready; // phone: ffmpeg's libraries may still be unpacking
+        if (Runner != null) await Runner.Ready.WaitAsync(ct); // phone: ffmpeg's libraries may still be unpacking
         var ff = Ffmpeg ?? throw new InvalidOperationException("Making GIF or WebP files needs the converter (ffmpeg). Open Settings → Download engine to add it.");
         var o = it.Options;
         bool webp = o.Format == "webp";
