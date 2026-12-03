@@ -522,7 +522,7 @@ public static class Engine
         {
             a.Add(string.IsNullOrWhiteSpace(s.FileNameTemplate) ? "%(title)s.%(ext)s" : s.FileNameTemplate);
             // A long title in 日本語 or 中文 would go over the 255-byte limit for names outside Windows.
-            if (!Platform.IsWindows) { a.Add("--trim-filenames"); a.Add(YtDlpNameChars(it.Title).ToString(CultureInfo.InvariantCulture)); }
+            if (!Platform.IsWindows) { a.Add("--trim-filenames"); a.Add(YtDlpNameChars(it).ToString(CultureInfo.InvariantCulture)); }
         }
         if (!string.IsNullOrWhiteSpace(s.SpeedLimit)) { a.Add("-r"); a.Add(s.SpeedLimit.Trim()); }
         // Several pieces at once on sites that send video in pieces (HLS/DASH: Twitch, X, Reddit, Vimeo, livestreams).
@@ -664,14 +664,16 @@ public static class Engine
         return fit.Length < name.Length && fit.TrimEnd(' ', '.') is { Length: > 0 } f ? f : name;
     }
 
-    /// <summary>The --trim-filenames length for a name yt-dlp makes from this title. yt-dlp counts characters,
-    /// but the limit outside Windows is in bytes, and 日本 takes 3 bytes a character and an emoji 4: so as many
-    /// characters of the title as fit in <see cref="NameBytes"/>.</summary>
-    static int YtDlpNameChars(string title)
+    /// <summary>The --trim-filenames length for a name yt-dlp makes itself (from the name template). yt-dlp counts
+    /// characters, but the limit outside Windows is in bytes: a letter takes 1, 日本 3 each, an emoji 4. So it's as
+    /// many characters as fit in <see cref="NameBytes"/> if every one were as wide as the widest in the parts of the
+    /// name known here (title, channel, playlist), and 4 bytes each when none is known. It's a limit, not the
+    /// title's own length: the template may add more, and the title may come out longer than first listed.</summary>
+    static int YtDlpNameChars(DownloadItem it)
     {
-        if (title.Length == 0) return 45; // unknown yet: short enough for any characters
-        var fit = Fit(YtDlpName(title), int.MaxValue, NameBytes);
-        return Math.Max(20, fit.EnumerateRunes().Count()); // yt-dlp counts an emoji as one character
+        var known = new[] { it.Title, it.Uploader, it.Playlist }.Where(s => s.Length > 0).ToList();
+        int widest = known.Count == 0 ? 4 : known.SelectMany(s => s.EnumerateRunes()).Select(r => r.Utf8SequenceLength).DefaultIfEmpty(4).Max();
+        return NameBytes / widest;
     }
 
     /// <summary>The longest start of <paramref name="s"/> within both limits, never splitting an emoji (or other
@@ -872,7 +874,8 @@ public static class Engine
             var folder = string.IsNullOrWhiteSpace(it.Options.Folder) ? AppState.DefaultFolder() : it.Options.Folder;
             if (it.Options.PlaylistSubfolder && !string.IsNullOrWhiteSpace(it.Playlist)) folder = Path.Combine(folder, SafeName(it.Playlist));
             var stem = it.FileName.Length > 0 ? SafeName(it.FileName) : YtDlpName(it.Title);
-            if (it.FileName.Length == 0 && !Platform.IsWindows) stem = Fit(stem, int.MaxValue, NameBytes); // as --trim-filenames does
+            if (it.FileName.Length == 0 && !Platform.IsWindows) // as --trim-filenames does (it counts characters)
+                stem = string.Concat(stem.EnumerateRunes().Take(YtDlpNameChars(it)).Select(r => r.ToString()));
             // Android doesn't list other apps' files in a folder, but tells whether a named one is there.
             if (stem.Length > 0)
                 foreach (var ext in GuessExts.Prepend(it.Options.Format).Distinct())
