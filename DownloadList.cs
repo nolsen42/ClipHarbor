@@ -276,6 +276,7 @@ public class RowView : Border
             {
                 ItemStatus.Queued => ("Waiting in line", "sub", Icons.Clock),
                 ItemStatus.Paused => ("Paused" + (it.Progress > 0 ? $" at {it.Progress * 100:0}%" : ""), "warn", Icons.Pause),
+                ItemStatus.Done when it.AudioFallback != AudioFallbackKind.None => (Lang.T("Downloaded  ·  {0}", Fmt.When(it.Added)) + "  ·  " + Lang.T("Public audio"), "warn", Icons.Alert),
                 ItemStatus.Done => ("Downloaded  ·  " + Fmt.When(it.Added), "good", Icons.Check),
                 ItemStatus.Canceled => ("Stopped", "sub", Icons.Close),
                 _ => ("Failed: " + it.Message, "bad", Icons.Alert),
@@ -286,7 +287,14 @@ public class RowView : Border
             _statusIcon.Data = icon;
         }
         bool details = it.Status == ItemStatus.Failed && it.Message.Length > 0;
-        ToolTip.SetTip(_status, details ? Lang.T(it.Message) + "\n\n" + Lang.T("Click to see the whole message and copy it.") : null);
+        var doneTip = it.Status == ItemStatus.Done ? it.AudioFallback switch
+        {
+            AudioFallbackKind.MissingJsRuntime => Lang.T(Engine.MissingJsRuntimeNote(fatal: false)),
+            AudioFallbackKind.CookieReadFailed => Lang.T("Couldn't read browser sign-in — using public audio."),
+            AudioFallbackKind.PublicFormats => Lang.T("YouTube returned no usable signed-in formats — using public audio."),
+            _ => null,
+        } : null;
+        ToolTip.SetTip(_status, details ? Lang.T(it.Message) + "\n\n" + Lang.T("Click to see the whole message and copy it.") : doneTip);
         _status.Cursor = details ? new Cursor(StandardCursorType.Hand) : null;
         _fix.IsVisible = !Compact && DownloadList.FixInSettings(it);
         // Desktop: "⋯" on every row, next to ✕. Phone: a finished download gets "⋯" (its menu has Remove from list) in place of ✕.

@@ -28,6 +28,7 @@ public class OptionsDialog : Dialog
     readonly StackPanel _animArea = new() { Spacing = 2, Margin = new Thickness(LabelW, -4, 0, 0) };
     readonly StackPanel _subsArea = new() { Spacing = 14 };
     readonly ComboBox _format = new() { Width = 150 };
+    readonly TextBlock _sourceAudio = new() { Classes = { "sub", "small" }, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(LabelW, -6, 0, 0) };
     readonly ComboBox _quality = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     readonly TextBlock _qualityLabel = new() { Text = "Quality", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 0, 12, 0) };
     readonly CheckBox _subs = new() { Content = "Download subtitles" };
@@ -106,6 +107,13 @@ public class OptionsDialog : Dialog
         Grid.SetColumn(_qualityLabel, 1); Grid.SetColumn(_quality, 2);
         formatRow.Children.AddRange(new Control[] { _format, _qualityLabel, _quality });
         root.Children.Add(Row("Format", formatRow));
+        var audioText = info != null && !info.IsDirectFile ? info.AvailableAudioText() : "";
+        if (audioText.Length > 0)
+        {
+            _sourceAudio.Text = audioText;
+            if (info!.AudioFallback != AudioFallbackKind.None) _sourceAudio.Classes.Add("warn");
+            root.Children.Add(_sourceAudio);
+        }
 
         _keepVideo.IsChecked = Result.KeepVideo;
         _animArea.Children.Add(_keepVideo);
@@ -459,6 +467,7 @@ public class OptionsDialog : Dialog
         _quality.IsVisible = _qualityLabel.IsVisible = video || anim;
         _format.IsEnabled = _quality.IsEnabled = _qualityLabel.IsEnabled = !direct || anim;
         _animArea.IsVisible = anim;
+        _sourceAudio.IsVisible = !anim && (_sourceAudio.Text?.Length > 0);
         if (_sizeRow != null) _sizeRow.IsVisible = video && !direct && Engine.HasFfmpeg;
         _subsArea.IsVisible = !anim && !_noSubs;
         _subs.IsEnabled = video && !direct;

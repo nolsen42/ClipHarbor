@@ -92,9 +92,10 @@ public static class Platform
     /// <summary>Folders to look in besides PATH. Apps started from the Dock or a menu often get a short PATH.</summary>
     public static IEnumerable<string> ExtraToolDirs()
     {
-        if (IsMac) return new[] { "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin" };
-        if (IsLinux) return new[] { Path.Combine(Home, ".local", "bin"), "/usr/local/bin", "/usr/bin", "/snap/bin" };
-        return Array.Empty<string>();
+        var denoBin = Path.Combine(Home, ".deno", "bin");
+        if (IsMac) return new[] { denoBin, "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin" };
+        if (IsLinux) return new[] { denoBin, Path.Combine(Home, ".local", "bin"), "/usr/local/bin", "/usr/bin", "/snap/bin" };
+        return new[] { denoBin };
     }
 
     public static void MakeExecutable(string path)

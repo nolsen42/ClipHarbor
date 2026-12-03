@@ -251,6 +251,10 @@ public class PhoneView : Grid
         quality.SelectedIndex = Math.Max(0, sel < 0 ? heights.IndexOf(1080) : sel);
         int shownFirst = quality.SelectedIndex;
         var audioFormat = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = new[] { "MP3", "M4A", "OPUS" } };
+        var audioText = !info.IsDirectFile ? info.AvailableAudioText() : "";
+        var sourceAudio = Ui.Text(audioText, "sub", "small");
+        sourceAudio.TextWrapping = TextWrapping.Wrap;
+        if (info.AudioFallback != AudioFallbackKind.None) sourceAudio.Classes.Add("warn");
         audioFormat.SelectedIndex = Math.Max(0, Array.IndexOf(new[] { "mp3", "m4a", "opus" }, o.Format));
         // GIF / animated WebP
         (string label, int width)[] gifSizes = { ("Small · 320 px", 320), ("Medium · 480 px", 480), ("Large · 720 px", 720) };
@@ -335,6 +339,7 @@ public class PhoneView : Grid
             // A direct file is saved as it is: no quality to pick, nothing to make smaller.
             quality.IsVisible = limit.IsVisible = video.IsChecked == true && !info.IsDirectFile;
             audioFormat.IsVisible = audio.IsChecked == true;
+            sourceAudio.IsVisible = gif.IsChecked != true && audioText.Length > 0;
             gifSize.IsVisible = webp.IsVisible = gif.IsChecked == true;
             UpdateSizeNote();
         }
@@ -376,7 +381,7 @@ public class PhoneView : Grid
             {
                 head,
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20, Children = { video, audio, gif } },
-                quality, audioFormat, gifSize, webp, limit, sizeNote, clipRow, clipNote,
+                quality, audioFormat, sourceAudio, gifSize, webp, limit, sizeNote, clipRow, clipNote,
                 Ui.Text("Saved in Download/ClipHarbor", "sub", "small"),
                 buttons,
             } } },

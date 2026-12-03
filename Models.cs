@@ -97,6 +97,11 @@ public class DownloadItem
     public string SourceFile { get; set; } = "";
     /// <summary>The site only allowed this download with the browser sign-in.</summary>
     public bool UseSignIn { get; set; }
+    /// <summary>Set when YouTube Premium audio fell back to public audio for this download.</summary>
+    public AudioFallbackKind AudioFallback { get; set; }
+    /// <summary>Transient hint from analysis: signed-in Premium formats already fell back to public formats,
+    /// so the immediate download skips redundant failing signed-in attempts (cleared on consume).</summary>
+    [JsonIgnore] public bool SkipPremiumAudio { get; set; }
     /// <summary>A file name chosen for this download (without its ending); empty uses the usual name.</summary>
     public string FileName { get; set; } = "";
     /// <summary>Only this part of the video, in seconds; -1 = the whole video.</summary>
@@ -143,6 +148,7 @@ public class AppSettings
     public string Proxy { get; set; } = "";
     public string FileNameTemplate { get; set; } = "%(title)s.%(ext)s";
     public string CookiesBrowser { get; set; } = "";
+    public bool UseYouTubePremiumAudio { get; set; }
     public bool EmbedThumbnail { get; set; } = true;
     public bool EmbedMetadata { get; set; } = true;
     public bool SkipExisting { get; set; } = true;

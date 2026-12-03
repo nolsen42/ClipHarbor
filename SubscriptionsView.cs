@@ -202,7 +202,7 @@ public class SubscriptionsView : DockPanel
         _add.IsEnabled = false; _add.Content = Ui.Content("Looking…", Icons.Plus);
         LinkInfo info;
         // A playlist is read whole (it gets new videos anywhere, usually at the end); a channel's newest 50 are enough.
-        try { info = await Engine.AnalyzeAsync(url, CancellationToken.None, IsPlaylistLink(url) ? 0 : 50); }
+        try { info = await Engine.AnalyzeAsync(url, CancellationToken.None, IsPlaylistLink(url) ? 0 : 50, forListing: true); }
         catch (Exception ex) { await Dialog.Info(_main, "Subscriptions", "Couldn't read that link: " + ex.Message); return; }
         finally { _add.IsEnabled = true; _add.Content = Ui.Content("Add subscription", Icons.Plus); }
         if (!info.IsPlaylist)
@@ -286,7 +286,7 @@ public class SubscriptionsView : DockPanel
         if (IsPlaylistLink(s.Url))
         {
             // Playlists get new videos anywhere (usually at the end) and can be reordered, so read the full list (no --playlist-end cap).
-            var all = await Engine.AnalyzeAsync(s.Url, CancellationToken.None);
+            var all = await Engine.AnalyzeAsync(s.Url, CancellationToken.None, forListing: true);
             var unseen = all.Entries.Where(e => !Seen(e)).ToList();
             if (!s.WholeListSeen)
             {
@@ -312,7 +312,7 @@ public class SubscriptionsView : DockPanel
         int limit = 30;
         while (true)
         {
-            var info = await Engine.AnalyzeAsync(s.Url, CancellationToken.None, limit);
+            var info = await Engine.AnalyzeAsync(s.Url, CancellationToken.None, limit, forListing: true);
             if (SplitChannel(info.Entries, s.Seen, ended: info.ListedCount < limit, lastTry: limit >= 1000) is { } split)
             {
                 Remember(split.old);

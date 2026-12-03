@@ -8,6 +8,8 @@ using System.Text.RegularExpressions;
 
 namespace ClipHarbor;
 
+public enum AudioFallbackKind { None, PublicFormats, CookieReadFailed, MissingJsRuntime }
+
 /// <summary>Result of looking at a link before downloading.</summary>
 public class LinkInfo
 {
@@ -20,10 +22,40 @@ public class LinkInfo
     public bool IsDirectFile;
     /// <summary>The site only answered with the browser sign-in.</summary>
     public bool NeedsSignIn;
+    /// <summary>Set when YouTube Premium audio couldn't use browser sign-in and fell back to public formats.</summary>
+    public AudioFallbackKind AudioFallback;
     public long DirectSize;
     public List<int> Heights = new();
     public Dictionary<int, long> SizeByHeight = new();
     public long AudioSize;
+    /// <summary>Highest reported audio bitrate (kbps) per codec (e.g. "AAC" -> 256, "Opus" -> 135).</summary>
+    public readonly Dictionary<string, double> AudioBitrateByCodec = new(StringComparer.Ordinal);
+
+    public string AvailableAudioText()
+    {
+        if (IsDirectFile || IsPlaylist) return "";
+        var summary = AudioFormatSummary();
+        var note = AudioFallback switch
+        {
+            AudioFallbackKind.MissingJsRuntime => Lang.T(Engine.MissingJsRuntimeNote(fatal: false)),
+            AudioFallbackKind.PublicFormats => Lang.T("YouTube returned no usable signed-in formats — using public audio."),
+            AudioFallbackKind.CookieReadFailed => Lang.T("Couldn't read browser sign-in — using public audio."),
+            _ => "",
+        };
+        if (note.Length == 0) return summary;
+        return summary.Length == 0 ? note : note + "  " + summary;
+    }
+
+    string AudioFormatSummary()
+    {
+        var best = AudioBitrateByCodec
+            .Where(kv => kv.Value > 0)
+            .OrderByDescending(kv => kv.Value)
+            .ThenBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => $"{kv.Key} ~{Math.Round(kv.Value).ToString("0", CultureInfo.InvariantCulture)} kbps")
+            .ToList();
+        return best.Count == 0 ? "" : Lang.T("Best source audio: {0}", string.Join(" · ", best));
+    }
     public List<string> SubtitleLangs = new();
     public List<string> AutoSubtitleLangs = new();
     public List<PlaylistEntry> Entries = new();
@@ -96,6 +128,24 @@ public static class Engine
 
     public static string ToolsDir => Platform.ToolsDir;
 
+    static IEnumerable<string> FindToolCandidates(string name)
+    {
+        var exe = Platform.Exe(name);
+        var seen = new HashSet<string>(Platform.IsLinux ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in new[] { ToolsDir, AppContext.BaseDirectory })
+        {
+            var p = Path.Combine(dir, exe);
+            if (File.Exists(p) && seen.Add(p)) yield return p;
+        }
+        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var dir in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Concat(Platform.ExtraToolDirs()))
+        {
+            string? p = null;
+            try { var cand = Path.Combine(dir.Trim('"'), exe); if (File.Exists(cand)) p = Path.GetFullPath(cand); } catch { }
+            if (p != null && seen.Add(p)) yield return p;
+        }
+    }
+
     static string? FindTool(string name, string configured)
     {
         // When the user explicitly entered a custom path, honor it strictly rather than silently
@@ -105,25 +155,18 @@ public static class Engine
             var custom = configured.Trim();
             return File.Exists(custom) ? Path.GetFullPath(custom) : null;
         }
-        var exe = Platform.Exe(name);
-        foreach (var dir in new[] { ToolsDir, AppContext.BaseDirectory })
-        {
-            var p = Path.Combine(dir, exe);
-            if (File.Exists(p)) return p;
-        }
-        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (var dir in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Concat(Platform.ExtraToolDirs()))
-        {
-            try { var p = Path.Combine(dir.Trim('"'), exe); if (File.Exists(p)) return p; } catch { }
-        }
-        return null;
+        return FindToolCandidates(name).FirstOrDefault();
     }
 
     // Looking for the tools means checking many folders, and the status bar asks several times a second,
     // so the answer is remembered for a few seconds (and forgotten right after installing).
     static readonly object ToolLock = new();
-    static string? _ytDlp, _ffmpeg, _ytConfigured, _ffConfigured;
+    static string? _ytDlp, _ffmpeg, _deno, _node, _ytConfigured, _ffConfigured;
     static DateTime _toolsFound = DateTime.MinValue;
+    static DateTime _jsFound = DateTime.MinValue;
+    static readonly Version MinDenoVersion = new(2, 3, 0);
+    static readonly Version MinNodeVersion = new(22, 0, 0);
+    static readonly Dictionary<string, (DateTime mtime, long len, bool ok)> JsRuntimeCache = new(StringComparer.Ordinal);
 
     static void FindTools()
     {
@@ -137,10 +180,116 @@ public static class Engine
         }
     }
 
-    public static void ForgetTools() { lock (ToolLock) { _toolsFound = DateTime.MinValue; _hwProbedPath = null; _hwEncoder = null; } }
+    static void FindJsRuntimes()
+    {
+        lock (ToolLock)
+        {
+            if (DateTime.UtcNow - _jsFound < TimeSpan.FromSeconds(5)) return;
+        }
+        var deno = FindToolCandidates("deno").FirstOrDefault(p => IsUsableJsRuntime(p, isDeno: true));
+        var node = FindToolCandidates("node").FirstOrDefault(p => IsUsableJsRuntime(p, isDeno: false));
+        lock (ToolLock)
+        {
+            _deno = deno;
+            _node = node;
+            _jsFound = DateTime.UtcNow;
+        }
+    }
+
+    /// <summary>Verifies a Deno (>= 2.3) or Node.js (>= 22.0) binary can actually run and meets yt-dlp's
+    /// minimum version requirement. Cached by file timestamp and size so each binary is probed at most once.</summary>
+    static bool IsUsableJsRuntime(string path, bool isDeno)
+    {
+        FileInfo fi;
+        try { fi = new FileInfo(path); if (!fi.Exists || fi.Length == 0) return false; }
+        catch { return false; }
+
+        var key = (isDeno ? "d:" : "n:") + path;
+        lock (ToolLock)
+        {
+            if (JsRuntimeCache.TryGetValue(key, out var cached) && cached.mtime == fi.LastWriteTimeUtc && cached.len == fi.Length)
+                return cached.ok;
+        }
+
+        bool ok = false;
+        try
+        {
+            var psi = new ProcessStartInfo(path)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            psi.ArgumentList.Add("--version");
+            using var p = Process.Start(psi);
+            if (p != null)
+            {
+                var outTask = p.StandardOutput.ReadToEndAsync();
+                var errTask = p.StandardError.ReadToEndAsync();
+                if (p.WaitForExit(2000))
+                {
+                    if (p.ExitCode == 0)
+                    {
+                        var text = (outTask.Wait(500) ? outTask.Result : "") + "\n" + (errTask.Wait(500) ? errTask.Result : "");
+                        ok = MeetsJsRuntimeVersion(text, isDeno);
+                    }
+                }
+                else
+                {
+                    try { p.Kill(true); } catch { }
+                }
+            }
+        }
+        catch { ok = false; }
+
+        lock (ToolLock) JsRuntimeCache[key] = (fi.LastWriteTimeUtc, fi.Length, ok);
+        return ok;
+    }
+
+    public static bool MeetsJsRuntimeVersion(string versionOutput, bool isDeno)
+    {
+        if (string.IsNullOrWhiteSpace(versionOutput)) return false;
+        var m = isDeno
+            ? Regex.Match(versionOutput, @"\bdeno\s+(\d+\.\d+(?:\.\d+)?)", RegexOptions.IgnoreCase)
+            : Regex.Match(versionOutput.Trim(), @"^v?(\d+\.\d+(?:\.\d+)?)", RegexOptions.Multiline);
+        return m.Success && Version.TryParse(m.Groups[1].Value, out var v) && v >= (isDeno ? MinDenoVersion : MinNodeVersion);
+    }
+
+    static volatile bool _jsRuntimesUnsupported;
+
+    public static void ForgetTools()
+    {
+        lock (ToolLock)
+        {
+            _toolsFound = DateTime.MinValue;
+            _jsFound = DateTime.MinValue;
+            JsRuntimeCache.Clear();
+            _jsRuntimesUnsupported = false;
+            _hwProbedPath = null;
+            _hwEncoder = null;
+        }
+    }
+
+    /// <summary>Actionable message when no supported Deno (>= 2.3) or Node.js (>= 22) runtime is available.</summary>
+    public static string MissingJsRuntimeNote(bool fatal) => Platform.IsFlatpak
+        ? (fatal
+            ? "YouTube sign-in needs Deno 2.3+ or Node.js 22+ available in this Flatpak environment."
+            : "YouTube sign-in needs Deno 2.3+ or Node.js 22+ available in this Flatpak environment — using public audio.")
+        : (fatal
+            ? "YouTube sign-in needs the Deno helper. Open Settings → Engine & About to install it."
+            : "YouTube sign-in needs the Deno helper (Settings → Engine & About) — using public audio.");
 
     public static string? YtDlp { get { if (Runner != null) return null; FindTools(); return _ytDlp; } }
     public static string? Ffmpeg { get { if (Runner != null) return Runner.FfmpegPath; FindTools(); return _ffmpeg; } }
+    /// <summary>Usable Deno (>= 2.3) runtime discovered in ToolsDir or PATH for yt-dlp's YouTube JS challenges.</summary>
+    public static string? Deno { get { if (Runner != null) return null; FindJsRuntimes(); return _deno; } }
+    /// <summary>Usable Node.js (>= 22.0) runtime discovered on PATH, used as a fallback if Deno is absent.</summary>
+    public static string? Node { get { if (Runner != null) return null; FindJsRuntimes(); return _node; } }
+    /// <summary>Whether yt-dlp has a usable JavaScript runtime (Deno >= 2.3 or Node.js >= 22.0) available.</summary>
+    public static bool HasJsRuntime => Runner != null || Deno != null || Node != null;
     /// <summary>Resolves yt-dlp using an explicit custom path override (or the saved setting when null).</summary>
     public static string? ResolveYtDlp(string? configuredOverride) =>
         configuredOverride == null ? YtDlp : Runner != null ? null : FindTool("yt-dlp", configuredOverride.Trim());
@@ -252,11 +401,58 @@ public static class Engine
         };
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
         if (Runner != null) foreach (var (k, v) in Runner.FfmpegEnvironment) psi.Environment[k] = v;
+        else if ((Deno ?? Node) is { } jsTool && Path.GetDirectoryName(jsTool) is { Length: > 0 } jsDir)
+        {
+            // Place the validated runtime's directory first on PATH so yt-dlp finds it ahead of any older
+            // or unusable copy earlier on PATH (and discovers ClipHarbor's bundled Deno automatically).
+            var cur = (psi.Environment.TryGetValue("PATH", out var p) ? p : null) ?? Environment.GetEnvironmentVariable("PATH") ?? "";
+            var cmp = Platform.IsLinux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            var normDir = jsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var parts = cur.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+            bool alreadyFirst = parts.Length > 0
+                && parts[0].Trim('"').TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Equals(normDir, cmp);
+            if (!alreadyFirst)
+            {
+                var rest = parts.Where(d => !d.Trim('"').TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Equals(normDir, cmp));
+                psi.Environment["PATH"] = string.Join(Path.PathSeparator, new[] { jsDir }.Concat(rest));
+            }
+        }
         foreach (var a in args) psi.ArgumentList.Add(a);
         return psi;
     }
 
     static bool BrowserChosen => !string.IsNullOrWhiteSpace(Settings.CookiesBrowser);
+
+    static bool IsYouTubeUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+        && (uri.Host is "youtube.com" or "youtu.be" or "youtube-nocookie.com"
+            || uri.Host.EndsWith(".youtube.com", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.EndsWith(".youtube-nocookie.com", StringComparison.OrdinalIgnoreCase));
+
+    static bool IsMusicYouTubeUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Host.Equals("music.youtube.com", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True for YouTube channels and playlists whose --flat-playlist listing does not fetch audio formats.</summary>
+    static bool IsYouTubeListingUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !IsYouTubeUrl(url)) return false;
+        var path = uri.AbsolutePath;
+        if (path.StartsWith("/playlist", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/@", StringComparison.Ordinal)
+            || path.StartsWith("/channel/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/c/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/user/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/browse/", StringComparison.OrdinalIgnoreCase))
+            return true;
+        // WithoutMix already stripped Mix lists (list=RD...); any remaining list= is a real playlist.
+        var q = uri.Query.TrimStart('?');
+        return q.Split('&').Any(p => p.StartsWith("list=", StringComparison.OrdinalIgnoreCase) && p.Length > 5);
+    }
+
+    static bool UsePremiumAudio(string url) =>
+        Settings.UseYouTubePremiumAudio && BrowserChosen && IsYouTubeUrl(url);
 
     /// <summary>Options used on every run. The browser sign-in is only added when asked for, because reading
     /// it can fail (locked browsers) and most links don't need it.</summary>
@@ -268,7 +464,30 @@ public static class Engine
         // (youtubedl-android passes its own ffmpeg to yt-dlp.)
         var ff = Runner == null ? Ffmpeg : null;
         if (ff != null) { a.Add("--ffmpeg-location"); a.Add(Path.GetDirectoryName(ff)!); }
+        // Pass the exact validated JS runtime executable on every desktop yt-dlp invocation so Node 22+
+        // (which is opt-in in yt-dlp) and Deno 2.3+ work on ordinary downloads, retries, and Premium audio alike.
+        if (Runner == null && !_jsRuntimesUnsupported)
+        {
+            if (Deno is { } deno) { a.Add("--js-runtimes"); a.Add("deno:" + deno); }
+            else if (Node is { } node) { a.Add("--js-runtimes"); a.Add("node:" + node); }
+        }
         return a;
+    }
+
+    static bool IsJsRuntimesUnsupported(string stderr) =>
+        stderr.Contains("no such option: --js-runtimes", StringComparison.OrdinalIgnoreCase);
+
+    static List<string>? StripJsRuntimes(IList<string> args)
+    {
+        int i = args.IndexOf("--js-runtimes");
+        if (i < 0) return null;
+        var next = new List<string>(args.Count);
+        for (int k = 0; k < args.Count; k++)
+        {
+            if (k == i) { if (k + 1 < args.Count) k++; continue; }
+            next.Add(args[k]);
+        }
+        return next;
     }
 
     static List<string> ProxyArgs(string? proxyOverride = null)
@@ -280,14 +499,8 @@ public static class Engine
     /// <summary>yt-dlp updating itself, through the proxy from Settings like everything else.</summary>
     static List<string> UpdateArgs(string? proxyOverride = null) => ProxyArgs(proxyOverride).Append("-U").ToList();
 
-    static async Task<(int code, string stdout, string stderr)> RunAsync(IEnumerable<string> args, CancellationToken ct, string? exeOverride = null)
+    static async Task<(int code, string stdout, string stderr)> RunProcessOnceAsync(string exe, IEnumerable<string> args, CancellationToken ct)
     {
-        if (Runner != null) return await Runner.RunAsync(args.ToList(), null, ct);
-        var configured = exeOverride ?? Settings.EnginePath;
-        var exe = (exeOverride != null ? FindTool("yt-dlp", exeOverride.Trim()) : YtDlp)
-            ?? throw new InvalidOperationException(string.IsNullOrWhiteSpace(configured)
-                ? "The download engine isn't installed yet."
-                : "That engine file wasn't found. Check the path or clear it to find one automatically.");
         ct.ThrowIfCancellationRequested();
         using var p = Process.Start(Psi(exe, args))!;
         using var reg = ct.Register(() => { try { p.Kill(true); } catch { } });
@@ -296,6 +509,24 @@ public static class Engine
         var e = p.StandardError.ReadToEndAsync(ct);
         await p.WaitForExitAsync(ct);
         return (p.ExitCode, await o, await e);
+    }
+
+    static async Task<(int code, string stdout, string stderr)> RunAsync(IEnumerable<string> args, CancellationToken ct, string? exeOverride = null)
+    {
+        if (Runner != null) return await Runner.RunAsync(args.ToList(), null, ct);
+        var configured = exeOverride ?? Settings.EnginePath;
+        var exe = (exeOverride != null ? FindTool("yt-dlp", exeOverride.Trim()) : YtDlp)
+            ?? throw new InvalidOperationException(string.IsNullOrWhiteSpace(configured)
+                ? "The download engine isn't installed yet."
+                : "That engine file wasn't found. Check the path or clear it to find one automatically.");
+        var argList = args as IList<string> ?? args.ToList();
+        var res = await RunProcessOnceAsync(exe, argList, ct);
+        if (res.code != 0 && IsJsRuntimesUnsupported(res.stderr) && StripJsRuntimes(argList) is { } stripped)
+        {
+            _jsRuntimesUnsupported = true;
+            res = await RunProcessOnceAsync(exe, stripped, ct);
+        }
+        return res;
     }
 
     static string LastError(string stderr)
@@ -319,6 +550,10 @@ public static class Engine
         var err = LastError(stderr);
         var friendly = Friendly(err, usedSignIn);
         if (friendly is { } f && f.problem != SignInProblem.None) return new SignInNeededException(f.message, f.problem);
+        if (err.Contains("Requested format is not available", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("No video formats found", StringComparison.OrdinalIgnoreCase)
+            || err.Contains("Only images are available for download", StringComparison.OrdinalIgnoreCase))
+            return new FormatUnavailableException(CleanError(stderr, usedSignIn));
         return new InvalidOperationException(CleanError(stderr, usedSignIn));
     }
 
@@ -344,7 +579,7 @@ public static class Engine
         string[] signInWords =
         {
             "--cookies-from-browser", "--cookies", "authentication is required", "requires authentication", "login required",
-            "log in to", "logged-in", "Sign in to confirm", "age-restricted", "Private video", "members-only", "This content isn't available to everyone",
+            "log in to", "logged-in", "Sign in to confirm", "age-restricted", "Private video", "This playlist is private", "members-only", "This content isn't available to everyone",
         };
         bool siteWantsSignIn = signInWords.Any(Has);
         if (!xWantsSignIn && !siteWantsSignIn) return null;
@@ -381,18 +616,68 @@ public static class Engine
         };
     }
 
-    /// <summary>Runs the engine without sign-in first; if the site says sign-in is needed and a browser is chosen,
-    /// runs it again with the browser's sign-in. Returns the output and whether sign-in was used.</summary>
-    static async Task<(string stdout, bool usedSignIn)> RunWithSignInAsync(Func<bool, List<string>> buildArgs, bool startWithSignIn, CancellationToken ct)
+    sealed class FormatUnavailableException(string message) : InvalidOperationException(message);
+
+    // Ask yt-dlp for its normal authenticated clients plus the Music client (JS runtime is passed by CommonArgs).
+    static void AddPremiumClients(List<string> args)
     {
-        bool signIn = startWithSignIn && BrowserChosen;
-        var (code, o, e) = await RunAsync(buildArgs(signIn), ct);
-        if (code == 0 && !string.IsNullOrWhiteSpace(o)) return (o, signIn);
-        var fail = Fail(e, signIn);
-        if (signIn || !BrowserChosen || fail is not SignInNeededException { Problem: SignInProblem.SiteWantsSignIn }) throw fail;
-        (code, o, e) = await RunAsync(buildArgs(true), ct);
-        if (code == 0 && !string.IsNullOrWhiteSpace(o)) return (o, true);
-        throw Fail(e, true);
+        args.AddRange(new[] { "--extractor-args", "youtube:player_client=default,web_music" });
+    }
+
+    static async Task<AudioFallbackKind> RunPremiumAsync(Func<bool, bool, Task> run, bool requiresSignIn, CancellationToken ct)
+    {
+        async Task<AudioFallbackKind> FallbackCookieError(SignInNeededException cookieErr)
+        {
+            // Browser cookie DB is locked/unreadable (e.g. open Chrome on Windows): fall back to public
+            // formats for public videos; if the video actually requires sign-in, surface the cookie error.
+            ct.ThrowIfCancellationRequested();
+            try { await run(false, false); }
+            catch (SignInNeededException) { throw cookieErr; }
+            return AudioFallbackKind.CookieReadFailed;
+        }
+        try
+        {
+            await run(true, true);
+            return AudioFallbackKind.None;
+        }
+        catch (SignInNeededException e) when (e.Problem == SignInProblem.BrowserUnreadable && !requiresSignIn)
+        {
+            return await FallbackCookieError(e);
+        }
+        catch (InvalidOperationException e) when (e is FormatUnavailableException
+            || e.Message.Contains("no such option: --js-runtimes", StringComparison.OrdinalIgnoreCase))
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+        try
+        {
+            await run(true, false);
+            return AudioFallbackKind.None;
+        }
+        catch (SignInNeededException e) when (e.Problem == SignInProblem.BrowserUnreadable && !requiresSignIn)
+        {
+            return await FallbackCookieError(e);
+        }
+        catch (FormatUnavailableException) when (!requiresSignIn)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { await run(false, false); }
+            catch (SignInNeededException e) when (e.Problem == SignInProblem.SiteWantsSignIn)
+            {
+                // Signed-out request proved this video actually requires sign-in, so don't tell the user
+                // to turn on browser sign-in when it was already used.
+                throw new InvalidOperationException(!HasJsRuntime
+                    ? MissingJsRuntimeNote(fatal: true)
+                    : "YouTube returned no usable formats for this signed-in video. Update the download engine in Settings and try again.");
+            }
+            catch (FormatUnavailableException e)
+            {
+                throw new InvalidOperationException(!HasJsRuntime
+                    ? MissingJsRuntimeNote(fatal: true)
+                    : "YouTube returned no matching media formats with or without browser sign-in. Update the download engine in Settings and try again.", e);
+            }
+            return !HasJsRuntime ? AudioFallbackKind.MissingJsRuntime : AudioFallbackKind.PublicFormats;
+        }
     }
 
     // ---------- link analysis ----------
@@ -418,7 +703,7 @@ public static class Engine
         catch { return url; }
     }
 
-    public static async Task<LinkInfo> AnalyzeAsync(string url, CancellationToken ct, int playlistLimit = 0)
+    public static async Task<LinkInfo> AnalyzeAsync(string url, CancellationToken ct, int playlistLimit = 0, bool forListing = false)
     {
         url = WithoutMix(Unwrap(url));
         if (!HasEngine || LooksDirect(url))
@@ -428,22 +713,47 @@ public static class Engine
             return await AnalyzeDirectAsync(url, ct);
         }
 
-        List<string> Args(bool signIn)
+        bool premiumAudio = !forListing && UsePremiumAudio(url) && !IsYouTubeListingUrl(url);
+        string stdout = "";
+        async Task ReadInfo(bool signIn, bool premiumClients)
         {
             var args = CommonArgs(signIn);
             args.AddRange(new[] { "-J", "--flat-playlist" });
+            if (premiumClients) AddPremiumClients(args);
+            if (premiumAudio) args.AddRange(new[] { "-f", "bv*+ba/b/ba/bv[vcodec!=images]" });
             if (playlistLimit > 0) { args.Add("--playlist-end"); args.Add(playlistLimit.ToString()); }
             args.Add(url);
-            return args;
+            var (code, output, error) = await RunAsync(args, ct);
+            ct.ThrowIfCancellationRequested();
+            if (code != 0 || string.IsNullOrWhiteSpace(output)) throw Fail(error, signIn);
+            stdout = output;
         }
-        var (stdout, usedSignIn) = await RunWithSignInAsync(Args, false, ct);
+        bool usedSignIn = false;
+        var audioFallback = AudioFallbackKind.None;
+        if (premiumAudio)
+        {
+            audioFallback = await RunPremiumAsync(ReadInfo, false, ct);
+            usedSignIn = audioFallback == AudioFallbackKind.None;
+        }
+        else
+        {
+            try { await ReadInfo(false, false); }
+            catch (SignInNeededException e) when (BrowserChosen && e.Problem == SignInProblem.SiteWantsSignIn && !ct.IsCancellationRequested)
+            {
+                await ReadInfo(true, false);
+                usedSignIn = true;
+            }
+        }
+        // Keep music.youtube.com URLs so yt-dlp's authenticated Music client can be used when downloading.
+        bool musicUrl = IsMusicYouTubeUrl(url);
 
         using var doc = JsonDocument.Parse(stdout);
         var r = doc.RootElement;
         var info = new LinkInfo
         {
-            NeedsSignIn = usedSignIn,
-            Url = Str(r, "webpage_url") is { Length: > 0 } wu ? wu : url,
+            NeedsSignIn = usedSignIn && !premiumAudio,
+            AudioFallback = audioFallback,
+            Url = !musicUrl && Str(r, "webpage_url") is { Length: > 0 } wu ? wu : url,
             Title = Str(r, "title"),
             Uploader = Str(r, "uploader") is { Length: > 0 } up ? up : Str(r, "channel"),
             Thumbnail = PickThumb(r),
@@ -461,7 +771,7 @@ public static class Engine
                 if (string.IsNullOrEmpty(eu)) eu = Str(e, "webpage_url");
                 var ie = Str(e, "ie_key").ToLowerInvariant();
                 if ((ie == "youtube" || (eu.Length == 11 && !eu.Contains('/'))) && id.Length > 0)
-                    eu = "https://www.youtube.com/watch?v=" + id;
+                    eu = (musicUrl ? "https://music.youtube.com/watch?v=" : "https://www.youtube.com/watch?v=") + id;
                 if (string.IsNullOrEmpty(eu)) continue;
                 var thumb = PickThumb(e);
                 if (thumb.Length == 0 && ie == "youtube" && id.Length > 0) thumb = $"https://i.ytimg.com/vi/{id}/mqdefault.jpg";
@@ -488,9 +798,31 @@ public static class Engine
             {
                 var vcodec = Str(f, "vcodec");
                 var acodec = Str(f, "acodec");
+                bool hasDrm = f.TryGetProperty("has_drm", out var drm) && drm.ValueKind is not (JsonValueKind.False or JsonValueKind.Null);
+                if (hasDrm) continue;
+                if (acodec.Length > 0 && acodec != "none" && acodec != "unknown")
+                {
+                    // The total bitrate includes video on combined streams. Only use it as a fallback for audio-only streams.
+                    double kbps = Num(f, "abr");
+                    if (kbps <= 0 && vcodec == "none") kbps = Num(f, "tbr");
+                    if (double.IsFinite(kbps) && kbps > 0)
+                    {
+                        var low = acodec.ToLowerInvariant();
+                        var codec = low == "opus" ? "Opus"
+                            : (low == "aac" || low.StartsWith("mp4a.40.", StringComparison.Ordinal)) ? "AAC"
+                            : low is "ec-3" or "ec+3" ? "Dolby Digital Plus"
+                            : low == "ac-3" ? "AC-3"
+                            : low == "vorbis" ? "Vorbis"
+                            : low is "mp3" or "mp4a.6b" ? "MP3"
+                            : low == "flac" ? "FLAC"
+                            : acodec.ToUpperInvariant();
+                        if (!info.AudioBitrateByCodec.TryGetValue(codec, out var cur) || kbps > cur)
+                            info.AudioBitrateByCodec[codec] = kbps;
+                    }
+                }
                 long size = (long)Math.Max(Num(f, "filesize"), Num(f, "filesize_approx"));
                 int h = (int)Num(f, "height");
-                if (h > 0 && vcodec != "none")
+                if (h > 0 && vcodec != "none" && vcodec != "images")
                 {
                     if (!info.Heights.Contains(h)) info.Heights.Add(h);
                     if (size > 0 && (!info.SizeByHeight.TryGetValue(h, out var cur) || size > cur)) info.SizeByHeight[h] = size;
@@ -572,11 +904,12 @@ public static class Engine
 
     // ---------- downloading ----------
 
-    public static List<string> BuildDownloadArgs(DownloadItem it, bool signIn = false, string? folderOverride = null)
+    public static List<string> BuildDownloadArgs(DownloadItem it, bool signIn = false, string? folderOverride = null, bool premiumClients = false)
     {
         var o = it.Options;
         var s = Settings;
         var a = CommonArgs(signIn);
+        if (premiumClients) AddPremiumClients(a);
         bool ff = HasFfmpeg;
         a.AddRange(new[] { "--newline", "--no-playlist", "--no-mtime", "--progress", "--no-simulate" });
         const string P = "@@P %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s %(progress.fragment_index)s %(progress.fragment_count)s %(info.vcodec)s %(info.format_id)s";
@@ -610,11 +943,19 @@ public static class Engine
         {
             if (ff)
             {
-                a.AddRange(new[] { "-f", "ba/b", "-x", "--audio-format", o.Format, "--audio-quality", "0" });
+                // Prefer original language, highest quality tier (e.g. YouTube Premium 256 kbps), and highest bitrate;
+                // break ties in favor of the requested container/codec to avoid unnecessary lossy transcoding.
+                var audioSort = o.Format switch
+                {
+                    "m4a" => "lang,quality,abr,aext:m4a",
+                    "opus" => "lang,quality,abr,acodec:opus",
+                    _ => "lang,quality,abr",
+                };
+                a.AddRange(new[] { "-f", "ba/b", "-S", audioSort, "-x", "--audio-format", o.Format, "--audio-quality", "0" });
             }
             else
             {
-                a.AddRange(new[] { "-f", o.Format == "m4a" ? "ba[ext=m4a]/ba/b" : "ba/b" });
+                a.AddRange(new[] { "-f", o.Format == "m4a" ? "ba[ext=m4a]/ba/b" : "ba/b", "-S", "lang,quality,abr" });
             }
         }
         else
@@ -1692,6 +2033,14 @@ public static class Engine
 
     static async Task YtDlpWithSignInAsync(DownloadItem it, CancellationToken ct, string? folderOverride = null)
     {
+        bool skipPremium = it.SkipPremiumAudio;
+        it.SkipPremiumAudio = false;
+        if (!skipPremium) it.AudioFallback = AudioFallbackKind.None;
+        if (!skipPremium && it.Options.Kind != MediaKind.Animation && UsePremiumAudio(it.Url))
+        {
+            it.AudioFallback = await RunPremiumAsync((signedIn, clients) => YtDlpOnceAsync(it, signedIn, ct, folderOverride, clients), it.UseSignIn, ct);
+            return;
+        }
         bool signIn = it.UseSignIn && BrowserChosen;
         try { await YtDlpOnceAsync(it, signIn, ct, folderOverride); }
         catch (SignInNeededException e) when (!signIn && BrowserChosen && e.Problem == SignInProblem.SiteWantsSignIn && !ct.IsCancellationRequested)
@@ -1702,7 +2051,7 @@ public static class Engine
         }
     }
 
-    static async Task YtDlpOnceAsync(DownloadItem it, bool signIn, CancellationToken ct, string? folderOverride = null)
+    static async Task YtDlpOnceAsync(DownloadItem it, bool signIn, CancellationToken ct, string? folderOverride = null, bool premiumClients = false)
     {
         Directory.CreateDirectory(folderOverride ?? TargetFolder(it));
         bool seenStream = false, streamIsAudio = false;
@@ -1712,7 +2061,7 @@ public static class Engine
         it.AlreadyThere = "";
         if (Runner != null)
         {
-            var (code, o, e) = await Runner.RunAsync(BuildDownloadArgs(it, signIn, folderOverride), line => OnLine(line), ct);
+            var (code, o, e) = await Runner.RunAsync(BuildDownloadArgs(it, signIn, folderOverride, premiumClients), line => OnLine(line), ct);
             ct.ThrowIfCancellationRequested();
             // (On Android only progress lines come through while it runs; the rest is in the output.)
             foreach (var l in o.Split('\n')) if (AlreadyDownloaded(l.Trim()) is { } there) it.AlreadyThere = there;
@@ -1725,7 +2074,8 @@ public static class Engine
         var exe = YtDlp ?? throw new InvalidOperationException(MissingCustomEngine
             ? "The custom engine file wasn't found. Fix or clear the path in Settings."
             : "The download engine isn't installed. Open Settings → Engine & About to install it.");
-        var psi = Psi(exe, BuildDownloadArgs(it, signIn, folderOverride));
+        var dlArgs = BuildDownloadArgs(it, signIn, folderOverride, premiumClients);
+        var psi = Psi(exe, dlArgs);
         using var p = Process.Start(psi)!;
         using var reg = ct.Register(() => { try { p.Kill(true); } catch { } });
         var err = new StringBuilder();
@@ -1742,6 +2092,12 @@ public static class Engine
         if (p.ExitCode != 0)
         {
             string e; lock (err) e = err.ToString();
+            if (IsJsRuntimesUnsupported(e) && dlArgs.Contains("--js-runtimes"))
+            {
+                _jsRuntimesUnsupported = true;
+                await YtDlpOnceAsync(it, signIn, ct, folderOverride, premiumClients);
+                return;
+            }
             throw Fail(e, signIn);
         }
         if (!string.IsNullOrEmpty(it.FilePath) && File.Exists(it.FilePath))
@@ -2081,6 +2437,7 @@ public static class Engine
     const string YtDlpBase = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/";
     const string FfmpegBase = "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/";
     const string MacFfmpegBase = "https://ffmpeg.martin-riedl.de/redirect/latest/macos/";
+    const string DenoBase = "https://github.com/denoland/deno/releases/latest/download/";
 
     /// <summary>The ready-made yt-dlp program for this system.</summary>
     public static string EngineUrl =>
@@ -2088,10 +2445,18 @@ public static class Engine
         : Platform.IsMac ? YtDlpBase + "yt-dlp_macos"
         : YtDlpBase + (Platform.IsArm ? "yt-dlp_linux_aarch64" : "yt-dlp_linux");
 
-    /// <summary>Rough size of the one-time download, for messages.</summary>
-    public static string InstallSize => Platform.IsMac ? "about 100 MB" : Platform.IsLinux ? "about 200 MB" : "about 110 MB";
+    static string DenoUrl =>
+        Platform.IsWindows ? DenoBase + "deno-x86_64-pc-windows-msvc.zip"
+        : Platform.IsMac ? DenoBase + (Platform.IsArm ? "deno-aarch64-apple-darwin.zip" : "deno-x86_64-apple-darwin.zip")
+        : DenoBase + (Platform.IsArm ? "deno-aarch64-unknown-linux-gnu.zip" : "deno-x86_64-unknown-linux-gnu.zip");
 
-    public static async Task InstallEngineAsync(IProgress<(string, double)> progress, bool withFfmpeg, CancellationToken ct, string? proxyOverride = null, string? ffmpegPathOverride = null)
+    /// <summary>Rough size of the one-time download, for messages.</summary>
+    public static string InstallSize => Platform.IsMac ? "about 140 MB" : Platform.IsLinux ? "about 240 MB" : "about 150 MB";
+
+    /// <summary>Installs yt-dlp (and ffmpeg + Deno when <paramref name="withFfmpeg"/> is true).
+    /// Returns null if everything succeeded, or the error message if only the optional Deno helper failed
+    /// (leaving yt-dlp and ffmpeg ready for ordinary downloads).</summary>
+    public static async Task<string?> InstallEngineAsync(IProgress<(string, double)> progress, bool withFfmpeg, CancellationToken ct, string? proxyOverride = null, string? ffmpegPathOverride = null)
     {
         using var customHttp = proxyOverride != null ? CreateHttp(proxyOverride) : null;
         var http = customHttp ?? Http;
@@ -2128,8 +2493,53 @@ public static class Engine
                 File.Delete(archive);
             }
         }
+        string? denoError = null;
+        if (withFfmpeg && !HasJsRuntime)
+        {
+            try { await InstallDenoCoreAsync(progress, ct, http); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { denoError = ex is OperationCanceledException ? "The download timed out." : ex.Message; }
+        }
         ForgetTools();
         progress.Report(("Ready", 1));
+        return denoError;
+    }
+
+    /// <summary>Downloads and unpacks Deno into ClipHarbor's tools folder so yt-dlp can solve YouTube's JS challenges.</summary>
+    public static async Task InstallDenoAsync(IProgress<(string, double)> progress, CancellationToken ct, string? proxyOverride = null)
+    {
+        using var customHttp = proxyOverride != null ? CreateHttp(proxyOverride) : null;
+        await InstallDenoCoreAsync(progress, ct, customHttp ?? Http);
+        ForgetTools();
+        progress.Report(("Ready", 1));
+    }
+
+    static async Task InstallDenoCoreAsync(IProgress<(string, double)> progress, CancellationToken ct, HttpClient http)
+    {
+        var id = Guid.NewGuid().ToString("N")[..8];
+        var exe = Platform.Exe("deno");
+        var zip = Path.Combine(ToolsDir, $"deno-{id}.zip");
+        var part = Path.Combine(ToolsDir, $"{exe}.part-{id}");
+        var target = Path.Combine(ToolsDir, exe);
+        try
+        {
+            await FetchAsync(DenoUrl, zip, "YouTube helper (Deno)", progress, ct, http);
+            progress.Report(("Unpacking YouTube helper…", 1));
+            await Task.Run(() =>
+            {
+                using var z = ZipFile.OpenRead(zip);
+                var entry = z.Entries.FirstOrDefault(e => e.Name.Equals(exe, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidOperationException("The downloaded Deno archive did not contain " + exe + ".");
+                entry.ExtractToFile(part, true);
+                Platform.MakeExecutable(part);
+                File.Move(part, target, true);
+            }, ct);
+        }
+        finally
+        {
+            try { if (File.Exists(zip)) File.Delete(zip); } catch { }
+            try { if (File.Exists(part)) File.Delete(part); } catch { }
+        }
     }
 
     /// <summary>Windows uses the "shared" ffmpeg build: ffmpeg.exe and ffprobe.exe share one set of library
@@ -2275,23 +2685,31 @@ public static class Engine
 
     static async Task FetchAsync(string url, string dest, string label, IProgress<(string, double)> progress, CancellationToken ct, HttpClient? http = null)
     {
-        using var resp = await (http ?? Http).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
-        resp.EnsureSuccessStatusCode();
-        long total = resp.Content.Headers.ContentLength ?? 0;
-        await using var src = await resp.Content.ReadAsStreamAsync(ct);
-        await using var dst = File.Create(dest);
-        var buf = new byte[1 << 16]; long done = 0; int n;
-        while ((n = await src.ReadAsync(buf, ct)) > 0)
+        try
         {
-            await dst.WriteAsync(buf.AsMemory(0, n), ct);
-            done += n;
-            progress.Report(($"{label}: {Fmt.Bytes(done)}{(total > 0 ? " of " + Fmt.Bytes(total) : "")}", total > 0 ? (double)done / total : 0));
+            using var resp = await (http ?? Http).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            resp.EnsureSuccessStatusCode();
+            long total = resp.Content.Headers.ContentLength ?? 0;
+            await using var src = await resp.Content.ReadAsStreamAsync(ct);
+            await using var dst = File.Create(dest);
+            var buf = new byte[1 << 16]; long done = 0; int n;
+            while ((n = await src.ReadAsync(buf, ct)) > 0)
+            {
+                await dst.WriteAsync(buf.AsMemory(0, n), ct);
+                done += n;
+                progress.Report(($"{label}: {Fmt.Bytes(done)}{(total > 0 ? " of " + Fmt.Bytes(total) : "")}", total > 0 ? (double)done / total : 0));
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("The download timed out.");
         }
     }
 
     public static async Task<string> UpdateEngineAsync(CancellationToken ct, string? proxyOverride = null, string? enginePathOverride = null)
     {
         var (code, o, e) = await RunAsync(UpdateArgs(proxyOverride), ct, enginePathOverride);
+        if (code == 0) _jsRuntimesUnsupported = false;
         var text = (o + "\n" + e).Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0) ?? "";
         return code == 0 ? (text.Length > 0 ? text : "Engine is up to date.") : CleanError(e);
     }
@@ -2327,6 +2745,7 @@ public static class Engine
         {
             var (code, o, e) = await RunAsync(UpdateArgs(), ct);
             if (code != 0) return null;
+            _jsRuntimesUnsupported = false;
             var m = System.Text.RegularExpressions.Regex.Match(o + "\n" + e, @"Updated yt-dlp to (\S+)");
             return m.Success ? m.Groups[1].Value : null;
         }

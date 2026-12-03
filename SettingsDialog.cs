@@ -27,6 +27,9 @@ public class SettingsDialog : Dialog
     readonly ComboBox _limitUnit = new() { Width = 90, ItemsSource = new[] { "MB/s", "KB/s" }, SelectedIndex = 0 };
     readonly TextBox _proxy = new() { Width = 300, Watermark = "e.g. http://127.0.0.1:8080" };
     readonly ComboBox _cookies = new() { Width = 160 };
+    readonly CheckBox _premiumAudio = new() { Content = "Use browser sign-in for YouTube Premium audio" };
+    readonly StackPanel _denoHintRow = new() { Orientation = Orientation.Horizontal, Spacing = 8, IsVisible = false };
+    TabControl _tabs = null!;
     readonly CheckBox _thumb = new() { Content = "Use the video's thumbnail as the file's cover picture" };
     readonly CheckBox _meta = new() { Content = "Save the title, channel and upload date inside the file" };
     readonly CheckBox _hwEncode = new() { Content = "Use GPU to shrink videos faster" };
@@ -146,6 +149,17 @@ public class SettingsDialog : Dialog
         _cookies.ItemsSource = BrowserList.Select(b => b.name).ToList();
         _cookies.SelectedIndex = Math.Max(0, Array.IndexOf(Browsers, s.CookiesBrowser ?? ""));
         Row(downloading, "Use sign-in from browser", _cookies, "private or age-restricted videos");
+        _premiumAudio.IsChecked = s.UseYouTubePremiumAudio;
+        _premiumAudio.IsEnabled = _cookies.SelectedIndex > 0;
+        _cookies.SelectionChanged += (_, _) => { _premiumAudio.IsEnabled = _cookies.SelectedIndex > 0; UpdateDenoHint(); RefreshEngine(); };
+        _premiumAudio.IsCheckedChanged += (_, _) => { UpdateDenoHint(); RefreshEngine(); };
+        ToolTip.SetTip(_premiumAudio, "Uses your chosen browser's sign-in on YouTube and YouTube Music so YouTube Premium's higher-bitrate audio (256 kbps) can be downloaded.\nNeeds YouTube Premium in that browser and Deno or Node.js for YouTube's checks. Falls back to normal audio if unavailable.");
+        Check(downloading, _premiumAudio);
+        var denoBtn = new Button { Content = "Install Deno", Classes = { "link" }, VerticalAlignment = VerticalAlignment.Center };
+        denoBtn.Click += async (_, _) => { _tabs.SelectedIndex = TabEngineAbout; if (_install.IsEnabled) await Install(); };
+        _denoHintRow.Margin = new Thickness(C + 28, -2, 0, 8);
+        _denoHintRow.Children.AddRange(new Control[] { Ui.Text("Needs the free Deno helper (~40 MB).", "sub", "small"), denoBtn });
+        downloading.Children.Add(_denoHintRow);
         _sponsor.SelectedIndex = Math.Max(0, Array.IndexOf(SponsorModes, s.SponsorBlock ?? ""));
         ToolTip.SetTip(_sponsor, "Uses SponsorBlock (sponsor.ajay.app), where viewers mark paid promotions, self-promotion\nand \"like and subscribe\" reminders in YouTube videos. Needs the converter (ffmpeg).\nNot used when downloading only part of a video.");
         Row(downloading, "SponsorBlock", _sponsor, "skip sponsors in YouTube videos");
@@ -210,7 +224,7 @@ public class SettingsDialog : Dialog
                 Content = page,
             },
         };
-        var tabs = new TabControl
+        var tabs = _tabs = new TabControl
         {
             Margin = new Thickness(12, 8, 12, 0),
             Items =
@@ -290,8 +304,12 @@ public class SettingsDialog : Dialog
         catch { return null; }
     }
 
+    void UpdateDenoHint() =>
+        _denoHintRow.IsVisible = !Platform.IsFlatpak && _premiumAudio.IsEnabled && _premiumAudio.IsChecked == true && !Engine.HasJsRuntime;
+
     async void RefreshEngine()
     {
+        UpdateDenoHint();
         if (_busyEngine) return;
         int seq = ++_engineRefreshSeq;
         var enginePath = LiveEnginePath;
@@ -300,8 +318,9 @@ public class SettingsDialog : Dialog
         var f = Engine.ResolveFfmpeg(ffPath);
         bool customEngineMissing = enginePath.Length > 0 && y == null;
         bool customFfmpegMissing = ffPath.Length > 0 && f == null;
+        bool jsMissing = !Engine.HasJsRuntime && !Platform.IsFlatpak;
 
-        _engineStatus.Classes.Set("warn", y == null || customFfmpegMissing);
+        _engineStatus.Classes.Set("warn", y == null || customFfmpegMissing || (jsMissing && _premiumAudio.IsEnabled && _premiumAudio.IsChecked == true));
         _engineStatus.Classes.Set("bad", false);
 
         if (customEngineMissing)
@@ -330,15 +349,19 @@ public class SettingsDialog : Dialog
 
         _update.IsEnabled = true;
         _install.IsEnabled = !customFfmpegMissing;
-        _install.Content = f == null && !customFfmpegMissing ? "Add converter" : "Reinstall";
-        _install.Classes.Set("accent", f == null && !customFfmpegMissing);
+        _install.Content = f == null && !customFfmpegMissing
+            ? "Add converter"
+            : jsMissing && !customFfmpegMissing ? "Add YouTube helper" : "Reinstall";
+        _install.Classes.Set("accent", !customFfmpegMissing && (f == null || (jsMissing && _premiumAudio.IsEnabled && _premiumAudio.IsChecked == true)));
 
         string BaseStatus(string? ffResolved) =>
             customFfmpegMissing
                 ? "Engine ready — that converter file wasn't found. Check the path or clear it to find one automatically."
                 : ffResolved == null
                     ? "Engine ready — converter (ffmpeg) missing: 1080p+ and MP3 need it."
-                    : "Engine ready with converter.";
+                    : jsMissing
+                        ? "Engine ready with converter — YouTube helper (Deno) missing: needed for signed-in YouTube and Premium audio."
+                        : "Engine ready with converter.";
 
         if (_versionedEnginePath == y && _cachedEngineVersion.Length > 0)
         {
@@ -369,18 +392,27 @@ public class SettingsDialog : Dialog
     async Task Install()
     {
         if (_busyEngine) return;
+        var y = Engine.ResolveYtDlp(LiveEnginePath);
+        var f = Engine.ResolveFfmpeg(LiveFfmpegPath);
+        if ((LiveEnginePath.Length > 0 && y == null) || (LiveFfmpegPath.Length > 0 && f == null)) return;
+        bool denoOnly = y != null && f != null && !Engine.HasJsRuntime;
         _busyEngine = true;
         ++_engineRefreshSeq;
-        _versionedEnginePath = null; _cachedEngineVersion = "";
+        if (!denoOnly) { _versionedEnginePath = null; _cachedEngineVersion = ""; }
         using var cts = _cts = new CancellationTokenSource();
         _install.IsEnabled = _update.IsEnabled = false;
         _engineBar.IsVisible = true;
         _engineStatus.Classes.Set("warn", false);
         var prog = new Progress<(string text, double frac)>(p => { _engineStatus.Text = p.text; _engineBar.Value = Math.Clamp(p.frac, 0, 1); });
         bool failed = false;
-        try { await Engine.InstallEngineAsync(prog, true, cts.Token, LiveProxy, LiveFfmpegPath); }
-        catch (OperationCanceledException) { return; }
-        catch (Exception ex) { _engineStatus.Text = "Couldn't install: " + ex.Message; _engineStatus.Classes.Set("bad", true); failed = true; }
+        string? denoErr = null;
+        try
+        {
+            if (denoOnly) await Engine.InstallDenoAsync(prog, cts.Token, LiveProxy);
+            else denoErr = await Engine.InstallEngineAsync(prog, true, cts.Token, LiveProxy, LiveFfmpegPath);
+        }
+        catch (OperationCanceledException) when (cts.Token.IsCancellationRequested) { return; }
+        catch (Exception ex) { _engineStatus.Text = "Couldn't install: " + (ex is OperationCanceledException ? "The download timed out." : ex.Message); _engineStatus.Classes.Set("bad", true); failed = true; }
         finally
         {
             if (_cts == cts) _cts = null;
@@ -388,7 +420,16 @@ public class SettingsDialog : Dialog
             _engineBar.IsVisible = false;
             RestoreEngineButtons();
         }
-        if (!failed) RefreshEngine();
+        if (!failed)
+        {
+            RefreshEngine();
+            if (denoErr != null)
+            {
+                ++_engineRefreshSeq;
+                _engineStatus.Classes.Set("warn", true);
+                _engineStatus.Text = "Engine ready, but couldn't install YouTube helper (Deno): " + denoErr;
+            }
+        }
     }
 
     async Task UpdateEngine()
@@ -448,6 +489,7 @@ public class SettingsDialog : Dialog
         _s.SpeedLimit = amount <= 0 ? "" : amount.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + (_limitUnit.SelectedIndex == 1 ? "K" : "M");
         _s.Proxy = (_proxy.Text ?? "").Trim();
         _s.CookiesBrowser = Browsers[Math.Max(0, _cookies.SelectedIndex)];
+        _s.UseYouTubePremiumAudio = _premiumAudio.IsEnabled && _premiumAudio.IsChecked == true;
         _s.SponsorBlock = SponsorModes[Math.Max(0, _sponsor.SelectedIndex)];
         _s.EmbedThumbnail = _thumb.IsChecked == true;
         _s.EmbedMetadata = _meta.IsChecked == true;

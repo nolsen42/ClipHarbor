@@ -817,7 +817,8 @@ public class MainWindow : Window
             {
                 Url = info.Url, Title = fileName.Length > 0 ? fileName : info.Title, Uploader = info.Uploader, ThumbnailUrl = info.Thumbnail,
                 DurationSeconds = clip ? clipEnd - clipStart : info.Duration, ClipStart = clip ? clipStart : -1, ClipEnd = clip ? clipEnd : -1,
-                Options = opts.Clone(), Direct = info.IsDirectFile, TotalBytes = info.DirectSize, UseSignIn = info.NeedsSignIn, FileName = fileName,
+                Options = opts.Clone(), Direct = info.IsDirectFile, TotalBytes = info.DirectSize, UseSignIn = info.NeedsSignIn,
+                AudioFallback = info.AudioFallback, SkipPremiumAudio = info.AudioFallback != AudioFallbackKind.None, FileName = fileName,
             });
         }
         if (_nav.SelectedKey is "done" or "failed" or "subs") Navigate("all");
@@ -841,13 +842,18 @@ public class MainWindow : Window
         });
         try
         {
-            await Engine.InstallEngineAsync(prog, true, CancellationToken.None);
+            var denoErr = await Engine.InstallEngineAsync(prog, true, CancellationToken.None);
             active = false;
             _installingEngine = false;
-            ShowBanner("Download engine installed. You're all set.", null, null);
+            if (denoErr != null)
+                ShowBanner("Download engine installed, but the YouTube helper (Deno) couldn't be installed: " + denoErr, "Try again", () => _ = InstallDeno(), true);
+            else
+                ShowBanner("Download engine installed. You're all set.", null, null);
             _ = RefreshFooter();
             if (resumeAfter != null) await resumeAfter();
             if (_incoming.Count > 0 && !_quitting && !_waitingForEngine) await EnsureIncomingDraining();
+            if (denoErr != null && !_banner.IsVisible)
+                ShowBanner("Download engine installed, but the YouTube helper (Deno) couldn't be installed: " + denoErr, "Try again", () => _ = InstallDeno(), true);
         }
         catch (Exception ex)
         {
@@ -869,9 +875,46 @@ public class MainWindow : Window
         _nav.SetFooter(app, v.Length > 0 ? Lang.T("Download engine: {0}", v) : "Download engine");
     }
 
+    bool NeedsDenoBanner => Engine.HasEngine && _state.Settings.UseYouTubePremiumAudio
+        && !string.IsNullOrWhiteSpace(_state.Settings.CookiesBrowser)
+        && !Engine.HasJsRuntime && !Platform.IsFlatpak;
+
+    async Task InstallDeno()
+    {
+        if (_installingEngine) return;
+        _installingEngine = true;
+        bool active = true;
+        ShowBannerProgress("Installing YouTube helper — " + Lang.T("Downloading…"), 0, indeterminate: true);
+        var prog = new Progress<(string text, double frac)>(p =>
+        {
+            if (!active) return;
+            var label = "Installing YouTube helper — " + Lang.T(p.text) + (p.frac > 0 && p.frac < 1 ? $"  ({p.frac * 100:0}%)" : "");
+            ShowBannerProgress(label, p.frac, p.frac <= 0);
+        });
+        try
+        {
+            await Engine.InstallDenoAsync(prog, CancellationToken.None);
+            active = false;
+            _installingEngine = false;
+            ShowBanner("YouTube helper (Deno) installed. You're all set.", null, null);
+        }
+        catch (Exception ex)
+        {
+            active = false;
+            _installingEngine = false;
+            ShowBanner("Couldn't install the YouTube helper: " + ex.Message, "Try again", () => _ = InstallDeno(), true);
+        }
+        if (_incoming.Count > 0 && !_quitting && !_waitingForEngine) await EnsureIncomingDraining();
+    }
+
     void CheckEngineBanner()
     {
         if (!Engine.HasEngine) ShowMissingEngineBanner(null);
+        else if (NeedsDenoBanner)
+        {
+            ShowBanner("YouTube Premium audio needs the free Deno helper (~40 MB).", "Install Deno", () => _ = InstallDeno(), true);
+            _setupBanner = true;
+        }
     }
 
     void ShowMissingEngineBanner(Func<Task>? resumeAfter)
@@ -1001,8 +1044,10 @@ public class MainWindow : Window
             if (_banner.IsVisible && _setupBanner) HideBanner();
             else { _setupBanner = _waitingForEngine = false; _pendingEngineResume = null; }
         }
-        else if (!Engine.HasEngine && (!_banner.IsVisible || _setupBanner))
+        if (!Engine.HasEngine && (!_banner.IsVisible || _setupBanner))
             ShowMissingEngineBanner(_pendingEngineResume);
+        else if (NeedsDenoBanner && resume == null && (!_banner.IsVisible || _setupBanner))
+            CheckEngineBanner();
 
         bool handledUpdate = d.UpdateRequested && d.FoundUpdate != null;
         if (handledUpdate)
