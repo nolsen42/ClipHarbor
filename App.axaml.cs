@@ -43,7 +43,6 @@ public partial class App : Application
             if (shot == null)
             {
                 MakeTray();
-                SingleInstance.Listen(lines => Dispatcher.UIThread.Post(() => OnHandOff(lines)));
                 // Keeps the entry right if the app was moved. (A Flatpak never moves, and asking the portal at every start could show its question again.)
                 if (state.Settings.StartAtLogin && !Platform.IsFlatpak) StartAtLogin.Set(true);
                 _ = Task.Run(BrowserLink.Register); // clipharbor:// links from the browser open this app
@@ -60,6 +59,7 @@ public partial class App : Application
             }
             if (Program.StartHidden && shot == null) _window.StartInBackground();
             else desktop.MainWindow = _window;
+            if (shot == null) SingleInstance.Listen(lines => Dispatcher.UIThread.Post(() => OnHandOff(lines)));
         }
         base.OnFrameworkInitializationCompleted();
     }

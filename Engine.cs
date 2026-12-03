@@ -39,6 +39,8 @@ public class PlaylistEntry
     public string Uploader { get; set; } = "";
     public string Thumbnail { get; set; } = "";
     public double Duration { get; set; }
+    /// <summary>Publish time (Unix seconds) when supplied by the extractor, or null when flat listings omit dates.</summary>
+    public long? PublishedUnix { get; set; }
     public bool Selected { get; set; } = true;
 }
 
@@ -182,27 +184,44 @@ public static class Engine
         catch { return false; }
     }
 
-    static readonly Regex UrlRx = new(@"https?://[^\s""'<>]+", RegexOptions.IgnoreCase);
+    static readonly Regex UrlRx = new(@"https?://[^\s""<>]+", RegexOptions.IgnoreCase);
 
     public static bool IsUrl(string s) =>
         Uri.TryCreate(s.Trim(), UriKind.Absolute, out var u)
         && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps)
         && !string.IsNullOrWhiteSpace(u.Host)
-        && (u.HostNameType != UriHostNameType.Dns || u.Host.Contains('.'));
+        && !u.Host.StartsWith('.') && !u.Host.EndsWith('.');
 
-    /// <summary>Extracts distinct valid http/https URLs from arbitrary text (ignoring non-URL prose).</summary>
+    /// <summary>Extracts distinct valid http/https URLs from arbitrary text. Complete standalone URLs
+    /// (single-line or one per line) are preserved verbatim; prose cleanup only runs on surrounding text.</summary>
     public static List<string> ExtractUrls(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return new();
-        return UrlRx.Matches(text).Select(m => CleanUrl(m.Value)).Where(IsUrl).Distinct().ToList();
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void Add(string u) { if (IsUrl(u) && seen.Add(u)) result.Add(u); }
+
+        foreach (var rawLine in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0) continue;
+            if (!line.Any(char.IsWhiteSpace) && IsUrl(line))
+            {
+                Add(line);
+                continue;
+            }
+            foreach (Match m in UrlRx.Matches(line))
+                Add(CleanUrl(m.Value));
+        }
+        return result;
     }
 
     static string CleanUrl(string raw)
     {
-        raw = raw.TrimEnd('.', ',', ';', '!', '?');
+        raw = raw.TrimEnd('.', ',', ';', '!', '?', '\'');
         while (raw.EndsWith(')') && raw.Count(c => c == ')') > raw.Count(c => c == '(')) raw = raw[..^1];
         while (raw.EndsWith(']') && raw.Count(c => c == ']') > raw.Count(c => c == '[')) raw = raw[..^1];
-        return raw.TrimEnd('.', ',', ';', '!', '?');
+        return raw.TrimEnd('.', ',', ';', '!', '?', '\'');
     }
 
     // ---------- process helpers ----------
@@ -434,6 +453,7 @@ public static class Engine
                     Uploader = Str(e, "uploader") is { Length: > 0 } u2 ? u2 : Str(e, "channel"),
                     Thumbnail = thumb,
                     Duration = Num(e, "duration"),
+                    PublishedUnix = ParseEntryTime(e),
                 });
             }
             if (info.Thumbnail.Length == 0) info.Thumbnail = info.Entries.FirstOrDefault()?.Thumbnail ?? "";
@@ -493,6 +513,17 @@ public static class Engine
     static double Num(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
 
+    static long? ParseEntryTime(JsonElement e)
+    {
+        var ts = (long)Math.Max(Num(e, "release_timestamp"), Num(e, "timestamp"));
+        if (ts > 0) return ts;
+        var d = Str(e, "release_date");
+        if (d.Length != 8) d = Str(e, "upload_date");
+        if (d.Length == 8 && DateTimeOffset.TryParseExact(d, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt))
+            return dt.ToUnixTimeSeconds();
+        return null;
+    }
+
     static List<string> Keys(JsonElement e, string name)
     {
         var l = new List<string>();
@@ -521,7 +552,7 @@ public static class Engine
 
     // ---------- downloading ----------
 
-    public static List<string> BuildDownloadArgs(DownloadItem it, bool signIn = false)
+    public static List<string> BuildDownloadArgs(DownloadItem it, bool signIn = false, string? folderOverride = null)
     {
         var o = it.Options;
         var s = Settings;
@@ -534,8 +565,7 @@ public static class Engine
         a.AddRange(new[] { "--progress-template", Runner != null ? $"download:[download] %(progress._percent_str)s {P} ETA 0:0" : "download:" + P });
         a.AddRange(new[] { "--print", "after_move:@@F %(filepath)s" });
 
-        var folder = string.IsNullOrWhiteSpace(o.Folder) ? AppState.DefaultFolder() : o.Folder;
-        if (o.PlaylistSubfolder && !string.IsNullOrWhiteSpace(it.Playlist)) folder = Path.Combine(folder, SafeName(it.Playlist));
+        var folder = folderOverride ?? TargetFolder(it);
         a.Add("-P"); a.Add(folder);
         a.Add("-o");
         if (it.FileName.Length > 0) a.Add(SafeName(it.FileName).Replace("%", "%%") + ".%(ext)s"); // a name typed for this download
@@ -549,7 +579,7 @@ public static class Engine
         // Several pieces at once on sites that send video in pieces (HLS/DASH: Twitch, X, Reddit, Vimeo, livestreams).
         // Not with a speed limit: yt-dlp applies the limit to each piece, so the total would go over it.
         else if (s.Connections > 1) { a.Add("-N"); a.Add(Math.Clamp(s.Connections, 1, 16).ToString(CultureInfo.InvariantCulture)); }
-        if (!s.SkipExisting) a.Add("--force-overwrites");
+        if (!s.SkipExisting || it.ForceRedownload) a.Add("--force-overwrites");
 
         if (o.Kind == MediaKind.Animation)
         {
@@ -654,8 +684,9 @@ public static class Engine
         double total = 0;
         foreach (var part in t.Split(':'))
         {
-            if (!double.TryParse(part.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) || v < 0) return -1;
+            if (!double.TryParse(part.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) || !double.IsFinite(v) || v < 0) return -1;
             total = total * 60 + v;
+            if (!double.IsFinite(total)) return -1;
         }
         return total;
     }
@@ -713,8 +744,69 @@ public static class Engine
         return s[..i];
     }
 
+    /// <summary>The destination folder for an item (default folder when unset, plus playlist subfolder when enabled).</summary>
+    static string TargetFolder(DownloadItem it)
+    {
+        var folder = string.IsNullOrWhiteSpace(it.Options.Folder) ? AppState.DefaultFolder() : it.Options.Folder;
+        if (it.Options.PlaylistSubfolder && !string.IsNullOrWhiteSpace(it.Playlist)) folder = Path.Combine(folder, SafeName(it.Playlist));
+        return folder;
+    }
+
+    static string RedownloadStageDir(DownloadItem it, string destFolder) =>
+        Path.Combine(destFolder, ".ch-dl-" + it.Id[..Math.Min(8, it.Id.Length)]);
+
+    static bool IsInsideAnyStage(string path)
+    {
+        for (var d = Path.GetDirectoryName(path); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+            if (Path.GetFileName(d).StartsWith(".ch-dl-", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    static bool SamePath(string a, string b)
+    {
+        if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+        try { a = Path.GetFullPath(a); b = Path.GetFullPath(b); } catch { }
+        return string.Equals(a, b, Platform.IsLinux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>True when <paramref name="fullPath"/> lies strictly inside <paramref name="rootDir"/>,
+    /// without rejecting valid filenames that start with ".." (such as "..trailer.mp4").</summary>
+    static bool TryRelativePathInside(string rootDir, string fullPath, out string relativePath)
+    {
+        var rootFull = Path.GetFullPath(rootDir);
+        var targetFull = Path.GetFullPath(fullPath);
+        relativePath = Path.GetRelativePath(rootFull, targetFull);
+        if (string.IsNullOrEmpty(relativePath) || relativePath == "." || Path.IsPathRooted(relativePath))
+            return false;
+        if (relativePath == ".."
+            || relativePath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || relativePath.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal))
+            return false;
+        return true;
+    }
+
+    /// <summary>Deletes any leftover staging folder from an unfinished "Download again" run.</summary>
+    public static void CleanupRedownloadStage(DownloadItem it)
+    {
+        var dirs = new HashSet<string>(Platform.IsLinux ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase)
+        {
+            TargetFolder(it),
+        };
+        if (!string.IsNullOrEmpty(it.RedownloadTarget) && Path.GetDirectoryName(it.RedownloadTarget) is { Length: > 0 } origDir)
+            dirs.Add(origDir);
+        foreach (var d in dirs)
+        {
+            try
+            {
+                var stage = RedownloadStageDir(it, d);
+                if (Directory.Exists(stage)) Directory.Delete(stage, true);
+            }
+            catch { }
+        }
+    }
+
     /// <summary>Runs one download; reports progress through the item fields. Returns when finished.</summary>
-    public static async Task RunDownloadAsync(DownloadItem it, CancellationToken ct)
+    public static async Task RunDownloadAsync(DownloadItem it, CancellationToken ct, Func<string, Task<bool>>? ownedByOther = null)
     {
         bool animation = it.Options.Kind == MediaKind.Animation;
         if (animation && !HasFfmpeg)
@@ -732,23 +824,289 @@ public static class Engine
             if (!File.Exists(it.SourceFile)) throw new InvalidOperationException("The video file isn't there anymore: " + it.SourceFile);
             if (animation) await MakeAnimationAsync(it, it.SourceFile, keepSource: true, ct);
             else if (shrink) await ShrinkAsync(it, it.SourceFile, keepSource: true, ct, fromMenu: true);
+            it.ForceRedownload = false;
+            it.RedownloadTarget = "";
             return;
         }
 
-        if (it.Direct || (!HasEngine && LooksDirect(it.Url)))
-            await DirectDownloadAsync(it, ct);
-        else
-            await YtDlpDownloadAsync(it, ct);
-
-        if (animation || shrink)
+        // Explicit re-download ("Download again" / format change): stage into a sibling folder in the destination
+        // directory so any existing file stays intact until transfer and conversion succeed, then commit safely.
+        string? stage = null;
+        string previousFilePath = it.FilePath;
+        string destFolder = TargetFolder(it);
+        if (it.ForceRedownload)
         {
-            if (string.IsNullOrEmpty(it.FilePath) || !File.Exists(it.FilePath))
-                throw new InvalidOperationException("The video downloaded, but its file couldn't be found to convert.");
-            // A video that was already there (skipped as "already downloaded") isn't this download's to delete:
-            // it may be one downloaded earlier on its own, or another row's file.
-            bool reused = it.AlreadyThere.Length > 0;
-            if (animation) await MakeAnimationAsync(it, it.FilePath, it.Options.KeepVideo || reused, ct);
-            else await ShrinkAsync(it, it.FilePath, keepSource: reused, ct);
+            if (string.IsNullOrEmpty(it.RedownloadTarget) && !string.IsNullOrEmpty(it.FilePath) && !IsInsideAnyStage(it.FilePath))
+                it.RedownloadTarget = it.FilePath;
+            if (string.IsNullOrWhiteSpace(it.Options.Folder) && !string.IsNullOrEmpty(it.RedownloadTarget)
+                && Path.GetDirectoryName(it.RedownloadTarget) is { Length: > 0 } origDir)
+                destFolder = origDir;
+            Directory.CreateDirectory(destFolder);
+            stage = RedownloadStageDir(it, destFolder);
+            Directory.CreateDirectory(stage);
+        }
+
+        async Task FetchSourceAsync()
+        {
+            if (it.Direct || (!HasEngine && LooksDirect(it.Url)))
+                await DirectDownloadAsync(it, ct, stage);
+            else
+                await YtDlpDownloadAsync(it, ct, stage);
+        }
+
+        bool committed = false, retainStage = false;
+        try
+        {
+            // If a previous attempt already committed the main video to RedownloadTarget and only failed while
+            // moving a remaining staged sidecar (e.g. a locked/obstructed subtitle), finish those moves directly
+            // without re-downloading or creating a duplicate video copy.
+            bool resumePendingCommit = stage != null
+                && !string.IsNullOrEmpty(it.PendingStageStem)
+                && !string.IsNullOrEmpty(it.RedownloadTarget)
+                && File.Exists(it.RedownloadTarget)
+                && Directory.Exists(stage);
+            if (resumePendingCommit)
+            {
+                retainStage = true;
+                await CommitRemainingSidecarsAsync(it, stage!, it.RedownloadTarget, it.PendingStageStem, it.PendingStageOverwrite, ownedByOther);
+                committed = true;
+                it.FilePath = it.RedownloadTarget;
+                it.TotalBytes = new FileInfo(it.RedownloadTarget).Length;
+                it.Progress = 1; it.Phase = "";
+                it.ForceRedownload = false;
+                it.RedownloadTarget = "";
+                it.PendingStageStem = "";
+                it.PendingStageOverwrite = false;
+                return;
+            }
+            it.PendingStageStem = "";
+            it.PendingStageOverwrite = false;
+
+            await FetchSourceAsync();
+
+            string? keptVideoInStage = null;
+            if (animation || shrink)
+            {
+                if (string.IsNullOrEmpty(it.FilePath) || !File.Exists(it.FilePath))
+                    throw new InvalidOperationException("The video downloaded, but its file couldn't be found to convert.");
+                // If SkipExisting reused an existing file that belongs to a DIFFERENT URL, download our own copy
+                // under a free name before converting — otherwise the GIF/compressed video would come from the wrong video.
+                if (it.AlreadyThere.Length > 0 && ownedByOther != null && await ownedByOther(it.FilePath))
+                {
+                    var dir = Path.GetDirectoryName(it.FilePath) ?? "";
+                    var name = it.FileName.Length > 0 ? it.FileName : Path.GetFileNameWithoutExtension(it.FilePath);
+                    it.FileName = FreeName(dir, name);
+                    it.FilePath = ""; it.AlreadyThere = ""; it.ResumeValidator = "";
+                    it.Progress = 0; it.DoneBytes = 0; it.TotalBytes = 0; it.Phase = "";
+                    await FetchSourceAsync();
+                    if (string.IsNullOrEmpty(it.FilePath) || !File.Exists(it.FilePath))
+                        throw new InvalidOperationException("The video downloaded, but its file couldn't be found to convert.");
+                }
+                // A video that was already there (skipped as "already downloaded") isn't this download's to delete:
+                // it may be one downloaded earlier on its own, or another row's file.
+                bool reused = it.AlreadyThere.Length > 0;
+                if (animation && it.Options.KeepVideo && stage != null) keptVideoInStage = it.FilePath;
+                if (animation) await MakeAnimationAsync(it, it.FilePath, it.Options.KeepVideo || reused, ct);
+                else await ShrinkAsync(it, it.FilePath, keepSource: reused, ct);
+            }
+
+            if (stage != null)
+            {
+                retainStage = true;
+                await CommitStagedRedownloadAsync(it, stage, destFolder, keptVideoInStage, ownedByOther);
+                committed = true;
+            }
+            it.ForceRedownload = false;
+            it.RedownloadTarget = "";
+            it.PendingStageStem = "";
+            it.PendingStageOverwrite = false;
+        }
+        catch
+        {
+            // Never leave FilePath pointing into the temporary staging folder after a failed download or commit.
+            if (stage != null && !string.IsNullOrEmpty(it.FilePath) && TryRelativePathInside(stage, it.FilePath, out _))
+                it.FilePath = IsInsideAnyStage(previousFilePath) ? "" : previousFilePath;
+            throw;
+        }
+        finally
+        {
+            if (stage != null && Directory.Exists(stage))
+            {
+                // Clean up after a successful commit; on failure/cancel, keep stage if commit failed with
+                // staged files still waiting for retry, or if resumable .part files exist.
+                try
+                {
+                    bool keepForRetry = (retainStage && Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories).Any())
+                        || Directory.EnumerateFiles(stage, "*.part", SearchOption.AllDirectories).Any();
+                    if (committed || !keepForRetry)
+                        Directory.Delete(stage, true);
+                }
+                catch { }
+            }
+        }
+    }
+
+    static bool IsSubtitleExt(string ext) => ext is ".srt" or ".vtt" or ".ass" or ".lrc";
+
+    static async Task CommitStagedRedownloadAsync(DownloadItem it, string stage, string destFolder, string? keptVideoInStage, Func<string, Task<bool>>? ownedByOther)
+    {
+        if (string.IsNullOrEmpty(it.FilePath) || !File.Exists(it.FilePath))
+            throw new InvalidOperationException("The download finished, but its file couldn't be found to save.");
+        if (!TryRelativePathInside(stage, it.FilePath, out var rel))
+            throw new InvalidOperationException("Couldn't save the downloaded file to its destination folder.");
+
+        var mainFull = Path.GetFullPath(it.FilePath);
+        var origStem = Path.GetFileNameWithoutExtension(mainFull);
+        var videoExt = Path.GetExtension(mainFull);
+        var srcDir = Path.GetDirectoryName(mainFull)!;
+        var candidateDest = Path.Combine(destFolder, rel);
+        var dstDir = Path.GetDirectoryName(candidateDest)!;
+
+        // Collect sidecar subtitles before choosing the final basename so a subtitle-only collision
+        // (e.g. existing movie.en.srt with no movie.mp4) picks a free basename for video + subtitles together.
+        var subs = new List<(string path, string suffix)>();
+        if (it.Options.Subtitles)
+        {
+            foreach (var sub in Directory.EnumerateFiles(srcDir))
+            {
+                if (SamePath(sub, mainFull)) continue;
+                var ext = Path.GetExtension(sub).ToLowerInvariant();
+                if (!IsSubtitleExt(ext)) continue;
+                var (_, suffix) = SplitSubtitleName(Path.GetFileName(sub), origStem, origStem);
+                subs.Add((sub, suffix));
+            }
+        }
+
+        // Only overwrite in place when SkipExisting is off, or when replacing this row's known original file.
+        // Without a known RedownloadTarget, pick a free basename so an untracked existing file is never clobbered.
+        bool canOverwriteMain = !Settings.SkipExisting
+            || (!string.IsNullOrEmpty(it.RedownloadTarget) && SamePath(candidateDest, it.RedownloadTarget));
+        var dest = await MoveGroupMainAsync(mainFull, dstDir, origStem, videoExt, subs.Select(s => s.suffix).ToList(), canOverwriteMain, ownedByOther);
+
+        bool renamed = !SamePath(dest, candidateDest);
+        bool canOverwriteSub = !Settings.SkipExisting || (canOverwriteMain && !renamed);
+        it.FilePath = dest;
+        it.TotalBytes = new FileInfo(dest).Length;
+        it.RedownloadTarget = dest;
+        it.PendingStageStem = origStem;
+        it.PendingStageOverwrite = canOverwriteSub;
+
+        if (keptVideoInStage != null && File.Exists(keptVideoInStage) && TryRelativePathInside(stage, keptVideoInStage, out var kRel))
+        {
+            var kCandidate = Path.Combine(destFolder, kRel);
+            bool canOverwriteKept = !Settings.SkipExisting || SamePath(kCandidate, dest);
+            await MoveIntoDestinationAsync(Path.GetFullPath(keptVideoInStage), kCandidate, canOverwriteKept, ownedByOther);
+        }
+        await CommitSidecarSubtitlesAsync(subs.Select(s => s.path), dstDir, origStem, Path.GetFileNameWithoutExtension(dest), canOverwriteSub, ownedByOther);
+    }
+
+    /// <summary>Finishes moving any staged sidecar files (subtitles or kept video) left over from a previous
+    /// attempt whose main video was already saved to <paramref name="committedDest"/>.</summary>
+    static async Task CommitRemainingSidecarsAsync(DownloadItem it, string stage, string committedDest, string origStem, bool canOverwriteSub, Func<string, Task<bool>>? ownedByOther)
+    {
+        var dstDir = Path.GetDirectoryName(committedDest)!;
+        var finalStem = Path.GetFileNameWithoutExtension(committedDest);
+        var remainingSubs = new List<string>();
+        foreach (var f in Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories))
+        {
+            var ext = Path.GetExtension(f).ToLowerInvariant();
+            if (ext == ".part") continue;
+            if (it.Options.Subtitles && IsSubtitleExt(ext)) remainingSubs.Add(f);
+            else if (it.Options.Kind == MediaKind.Animation && it.Options.KeepVideo && TryRelativePathInside(stage, f, out var kRel))
+            {
+                var kCandidate = Path.Combine(dstDir, Path.GetFileName(kRel));
+                await MoveIntoDestinationAsync(Path.GetFullPath(f), kCandidate, !Settings.SkipExisting, ownedByOther);
+            }
+        }
+        await CommitSidecarSubtitlesAsync(remainingSubs, dstDir, origStem, finalStem, canOverwriteSub, ownedByOther);
+    }
+
+    static async Task CommitSidecarSubtitlesAsync(IEnumerable<string> subPaths, string dstDir, string origStem, string finalStem, bool canOverwriteSub, Func<string, Task<bool>>? ownedByOther)
+    {
+        foreach (var sub in subPaths)
+        {
+            if (!File.Exists(sub)) continue;
+            var (subStem, subSuffix) = SplitSubtitleName(Path.GetFileName(sub), origStem, finalStem);
+            await MoveWithSuffixAsync(sub, dstDir, subStem, subSuffix, canOverwriteSub, ownedByOther);
+        }
+    }
+
+    /// <summary>Moves the staged main video into <paramref name="dir"/>. When overwriting is not allowed, picks the
+    /// first basename (<c>stem</c>, <c>stem (2)</c>, …) where both the video AND all of its matching sidecar subtitle
+    /// paths are free, so a subtitle-only collision never pairs the new video with unrelated captions.</summary>
+    static async Task<string> MoveGroupMainAsync(string src, string dir, string stem, string ext, List<string> subSuffixes, bool allowOverwrite, Func<string, Task<bool>>? ownedByOther)
+    {
+        Directory.CreateDirectory(dir);
+        var primary = Path.Combine(dir, stem + ext);
+        if (allowOverwrite && (ownedByOther == null || !await ownedByOther(primary)))
+        {
+            File.Move(src, primary, true);
+            return primary;
+        }
+        var candidateStem = stem;
+        for (int n = 2; ; n++)
+        {
+            var videoPath = Path.Combine(dir, candidateStem + ext);
+            bool taken = File.Exists(videoPath) || (ownedByOther != null && await ownedByOther(videoPath));
+            if (!taken)
+            {
+                foreach (var suf in subSuffixes)
+                {
+                    var subPath = Path.Combine(dir, candidateStem + suf);
+                    if (File.Exists(subPath) || (ownedByOther != null && await ownedByOther(subPath)))
+                    {
+                        taken = true;
+                        break;
+                    }
+                }
+            }
+            if (!taken)
+            {
+                try { File.Move(src, videoPath); return videoPath; }
+                catch (IOException) when (File.Exists(videoPath) && n < 10000) { }
+            }
+            if (n >= 10000) throw new IOException("Couldn't find a free filename for " + stem + ext);
+            candidateStem = $"{stem} ({n})";
+        }
+    }
+
+    /// <summary>Rebases a sidecar subtitle filename (e.g. "trailer.en.srt") onto the video's final stem
+    /// (e.g. "trailer (2)") while preserving its language + extension suffix (".en.srt").</summary>
+    static (string stem, string suffix) SplitSubtitleName(string subFileName, string origVideoStem, string finalVideoStem)
+    {
+        var cmp = Platform.IsLinux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if (subFileName.Length > origVideoStem.Length
+            && subFileName.StartsWith(origVideoStem, cmp)
+            && subFileName[origVideoStem.Length] == '.')
+            return (finalVideoStem, subFileName[origVideoStem.Length..]);
+        return (Path.GetFileNameWithoutExtension(subFileName), Path.GetExtension(subFileName));
+    }
+
+    /// <summary>Moves a staged file into its destination folder, replacing in place only when allowed and not owned
+    /// by another download; otherwise picks the next free "Name (2).ext" without overwriting existing files.</summary>
+    static Task<string> MoveIntoDestinationAsync(string src, string dest, bool allowOverwrite, Func<string, Task<bool>>? ownedByOther) =>
+        MoveWithSuffixAsync(src, Path.GetDirectoryName(dest)!, Path.GetFileNameWithoutExtension(dest), Path.GetExtension(dest), allowOverwrite, ownedByOther);
+
+    static async Task<string> MoveWithSuffixAsync(string src, string dir, string stem, string suffix, bool allowOverwrite, Func<string, Task<bool>>? ownedByOther)
+    {
+        Directory.CreateDirectory(dir);
+        var dest = Path.Combine(dir, stem + suffix);
+        if (allowOverwrite && (ownedByOther == null || !await ownedByOther(dest)))
+        {
+            File.Move(src, dest, true);
+            return dest;
+        }
+        var candidate = dest;
+        for (int n = 2; ; n++)
+        {
+            bool taken = File.Exists(candidate) || (ownedByOther != null && await ownedByOther(candidate));
+            if (!taken)
+            {
+                try { File.Move(src, candidate); return candidate; }
+                catch (IOException) when (File.Exists(candidate) && n < 10000) { }
+            }
+            if (n >= 10000) throw new IOException("Couldn't find a free filename for " + stem + suffix);
+            candidate = Path.Combine(dir, $"{stem} ({n}){suffix}");
         }
     }
 
@@ -856,22 +1214,24 @@ public static class Engine
         }
 
         it.Phase = "shrinking"; it.Progress = 0; it.Speed = 0; it.Eta = -1;
-        var (duration, hasAudio, height) = await ProbeAsync(ff, source, ct);
+        var (duration, hasAudio, height, textSubs) = await ProbeAsync(ff, source, ct);
         if (duration <= 0) throw new InvalidOperationException("Couldn't tell how long this video is, so it can't be fitted to a size.");
 
         var dir = Path.GetDirectoryName(Path.GetFullPath(source))!;
         var name = ShortForCopy(Path.GetFileNameWithoutExtension(source));
+        var pathCmp = Platform.IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         // A copy from the menu gets its own name; after a download it simply replaces the big file.
         var baseName = keepSource ? $"{name} ({it.Options.TargetSizeMB} MB)" : name;
         var target = Path.Combine(dir, baseName + ".mp4");
-        for (int n = 2; File.Exists(target) && !string.Equals(target, source, StringComparison.OrdinalIgnoreCase); n++) target = Path.Combine(dir, $"{baseName} ({n}).mp4");
-        var tmp = Path.Combine(dir, baseName + ".shrinking.mp4");
+        for (int n = 2; File.Exists(target) && (keepSource || !string.Equals(Path.GetFullPath(target), Path.GetFullPath(source), pathCmp)); n++)
+            target = Path.Combine(dir, $"{baseName} ({n}).mp4");
         var passLog = Path.Combine(Path.GetTempPath(), "clipharbor-" + it.Id);
 
         if (ComputeShrinkBitrates(limit, duration, hasAudio, 0.96).videoKbps < 60)
             throw new InvalidOperationException($"This video is too long to look OK in {it.Options.TargetSizeMB} MB. Try downloading only part of it, or a bigger size.");
 
         var hw = Settings.HardwareEncoding ? await DetectHwEncoderAsync(ff, ct) : null;
+        var tmp = ReserveTempFile(dir, ".clipharbor-shrink-", ".mp4");
         try
         {
             bool fitted = false;
@@ -902,6 +1262,7 @@ public static class Engine
                             "-pix_fmt", hw.PixFmt,
                         });
                         if (hasAudio) args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", audioKbps + "k", "-ac", "2" }); else args.Add("-an");
+                        AddSubtitleArgs(args, textSubs);
                         args.AddRange(new[] { "-movflags", "+faststart", "-map_metadata", "0", "-progress", "pipe:1", "-nostats", "-f", "mp4", tmp });
                         await RunFfmpegAsync(ff, args, duration, 0, 1, it, ct);
 
@@ -937,11 +1298,12 @@ public static class Engine
                         "-pix_fmt", "yuv420p",
                         "-b:v", videoKbps + "k", "-maxrate", (int)(videoKbps * 1.4) + "k", "-bufsize", videoKbps * 2 + "k", "-passlogfile", passLog, "-progress", "pipe:1", "-nostats" };
 
-                    // -pass:v, not -pass: only the picture uses two passes (the sound has no first-pass log).
-                    var pass1 = new List<string>(common) { "-pass:v", "1", "-an", "-f", "null", "-" };
+                    // -pass:v, not -pass: only the picture uses two passes (the sound and subtitles have no first-pass log).
+                    var pass1 = new List<string>(common) { "-pass:v", "1", "-an", "-sn", "-f", "null", "-" };
                     await RunFfmpegAsync(ff, pass1, duration, 0, 0.5, it, ct);
                     var pass2 = new List<string>(common) { "-pass:v", "2" };
                     if (hasAudio) pass2.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", audioKbps + "k", "-ac", "2" }); else pass2.Add("-an");
+                    AddSubtitleArgs(pass2, textSubs);
                     pass2.AddRange(new[] { "-movflags", "+faststart", "-map_metadata", "0", "-f", "mp4", tmp });
                     await RunFfmpegAsync(ff, pass2, duration, 0.5, 0.5, it, ct);
 
@@ -950,8 +1312,22 @@ public static class Engine
                     budget *= 0.85 * limit / new FileInfo(tmp).Length;
                 }
             }
-            if (!keepSource) try { File.Delete(source); } catch { }
-            File.Move(tmp, target, true);
+            bool samePath = !keepSource && string.Equals(Path.GetFullPath(target), Path.GetFullPath(source), pathCmp);
+            if (samePath)
+            {
+                // Replace source atomically in one filesystem operation so a failed move never loses the source.
+                File.Move(tmp, target, true);
+            }
+            else
+            {
+                // Commit the output to a free path first; only remove the source once the new file is safely in place.
+                for (int n = 2; ; n++)
+                {
+                    try { File.Move(tmp, target); break; }
+                    catch (IOException) when (File.Exists(target) && n < 1000) { target = Path.Combine(dir, $"{baseName} ({n}).mp4"); }
+                }
+                if (!keepSource) try { File.Delete(source); } catch { }
+            }
         }
         finally
         {
@@ -961,6 +1337,19 @@ public static class Engine
         it.FilePath = target;
         it.TotalBytes = new FileInfo(target).Length;
         it.Progress = 1; it.Phase = "";
+    }
+
+    /// <summary>Atomically reserves a unique temporary file in <paramref name="dir"/> so ffmpeg never collides
+    /// with or deletes an unrelated file.</summary>
+    static string ReserveTempFile(string dir, string prefix, string ext)
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            var path = Path.Combine(dir, $"{prefix}{Guid.NewGuid().ToString("N")[..12]}{ext}");
+            try { using var _ = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None); return path; }
+            catch (IOException) when (File.Exists(path)) { }
+        }
+        throw new IOException("Couldn't create a temporary file in " + dir);
     }
 
     static (int videoKbps, int audioKbps) ComputeShrinkBitrates(long limit, double duration, bool hasAudio, double budget)
@@ -1050,8 +1439,17 @@ public static class Engine
         catch { return false; }
     }
 
-    /// <summary>Length in seconds, whether there's sound, and the picture's height, read from ffmpeg's description of the file.</summary>
-    static async Task<(double duration, bool audio, int height)> ProbeAsync(string ff, string file, CancellationToken ct)
+    /// <summary>Maps all text subtitle tracks from input 0 into MP4-compatible mov_text.</summary>
+    static void AddSubtitleArgs(List<string> args, List<int> textSubs)
+    {
+        if (textSubs.Count == 0) return;
+        foreach (var idx in textSubs) { args.Add("-map"); args.Add($"0:s:{idx}"); }
+        args.Add("-c:s"); args.Add("mov_text");
+    }
+
+    /// <summary>Length in seconds, whether there's sound, picture height, and 0-based indices of text subtitle
+    /// tracks (that MP4's mov_text can carry), read from ffmpeg's description of the file.</summary>
+    static async Task<(double duration, bool audio, int height, List<int> textSubs)> ProbeAsync(string ff, string file, CancellationToken ct)
     {
         using var p = Process.Start(Psi(ff, new[] { "-hide_banner", "-nostdin", "-i", file }))!;
         _ = p.StandardOutput.ReadToEndAsync(ct);
@@ -1062,7 +1460,16 @@ public static class Engine
         if (m.Success) d = int.Parse(m.Groups[1].Value) * 3600 + int.Parse(m.Groups[2].Value) * 60 + double.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
         var v = System.Text.RegularExpressions.Regex.Match(text, @"Stream #.*Video:.*?, (\d{2,5})x(\d{2,5})");
         if (v.Success) h = int.Parse(v.Groups[2].Value);
-        return (d, text.Contains("Audio:"), h);
+        var textSubs = new List<int>();
+        int subIdx = 0;
+        foreach (System.Text.RegularExpressions.Match sm in System.Text.RegularExpressions.Regex.Matches(text, @"Stream #0:\d+[^\r\n]*?:\s*Subtitle:\s*([a-zA-Z0-9_]+)"))
+        {
+            var codec = sm.Groups[1].Value.ToLowerInvariant();
+            if (codec is not ("dvd_subtitle" or "hdmv_pgs_subtitle" or "dvb_subtitle" or "xsub" or "pgssub" or "vobsub" or "dvb_teletext" or "unknown" or "none"))
+                textSubs.Add(subIdx);
+            subIdx++;
+        }
+        return (d, text.Contains("Audio:"), h, textSubs);
     }
 
     /// <summary>Runs ffmpeg with -progress pipe:1, reporting progress from <paramref name="from"/> over <paramref name="span"/>.</summary>
@@ -1083,17 +1490,17 @@ public static class Engine
     }
 
     /// <summary>Downloads without sign-in unless this item needed it before; if the site asks for sign-in, tries once more with it.</summary>
-    static async Task YtDlpDownloadAsync(DownloadItem it, CancellationToken ct)
+    static async Task YtDlpDownloadAsync(DownloadItem it, CancellationToken ct, string? folderOverride = null)
     {
         var started = DateTime.UtcNow;
-        try { await YtDlpWithSignInAsync(it, ct); }
-        catch (Exception e) when (!ct.IsCancellationRequested && OthersFile(it, e.Message.Contains("Permission denied")) is { } other)
+        try { await YtDlpWithSignInAsync(it, ct, folderOverride); }
+        catch (Exception e) when (!ct.IsCancellationRequested && folderOverride == null && OthersFile(it, e.Message.Contains("Permission denied")) is { } other)
         {
             RemoveLeftovers(other, started);
             await AgainUnderFreeName(it, other, ct);
             return;
         }
-        if (OthersFile(it, false) is { } skipped) { RemoveLeftovers(skipped, started); await AgainUnderFreeName(it, skipped, ct); }
+        if (folderOverride == null && OthersFile(it, false) is { } skipped) { RemoveLeftovers(skipped, started); await AgainUnderFreeName(it, skipped, ct); }
     }
 
     /// <summary>The thumbnail and notes this run wrote next to a file it then couldn't use.</summary>
@@ -1172,21 +1579,21 @@ public static class Engine
         await YtDlpWithSignInAsync(it, ct);
     }
 
-    static async Task YtDlpWithSignInAsync(DownloadItem it, CancellationToken ct)
+    static async Task YtDlpWithSignInAsync(DownloadItem it, CancellationToken ct, string? folderOverride = null)
     {
         bool signIn = it.UseSignIn && BrowserChosen;
-        try { await YtDlpOnceAsync(it, signIn, ct); }
+        try { await YtDlpOnceAsync(it, signIn, ct, folderOverride); }
         catch (SignInNeededException e) when (!signIn && BrowserChosen && e.Problem == SignInProblem.SiteWantsSignIn && !ct.IsCancellationRequested)
         {
             it.UseSignIn = true;
             it.Progress = 0; it.Phase = "";
-            await YtDlpOnceAsync(it, true, ct);
+            await YtDlpOnceAsync(it, true, ct, folderOverride);
         }
     }
 
-    static async Task YtDlpOnceAsync(DownloadItem it, bool signIn, CancellationToken ct)
+    static async Task YtDlpOnceAsync(DownloadItem it, bool signIn, CancellationToken ct, string? folderOverride = null)
     {
-        Directory.CreateDirectory(string.IsNullOrWhiteSpace(it.Options.Folder) ? AppState.DefaultFolder() : it.Options.Folder);
+        Directory.CreateDirectory(folderOverride ?? TargetFolder(it));
         bool seenStream = false, streamIsAudio = false;
         string lastFormatId = "";
         long lastExactTotal = 0, streamDone = 0;
@@ -1194,7 +1601,7 @@ public static class Engine
         it.AlreadyThere = "";
         if (Runner != null)
         {
-            var (code, o, e) = await Runner.RunAsync(BuildDownloadArgs(it, signIn), line => OnLine(line), ct);
+            var (code, o, e) = await Runner.RunAsync(BuildDownloadArgs(it, signIn, folderOverride), line => OnLine(line), ct);
             ct.ThrowIfCancellationRequested();
             // (On Android only progress lines come through while it runs; the rest is in the output.)
             foreach (var l in o.Split('\n')) if (AlreadyDownloaded(l.Trim()) is { } there) it.AlreadyThere = there;
@@ -1205,7 +1612,7 @@ public static class Engine
             return;
         }
         var exe = YtDlp ?? throw new InvalidOperationException("The download engine isn't installed. Open Settings → Engine to install it.");
-        var psi = Psi(exe, BuildDownloadArgs(it, signIn));
+        var psi = Psi(exe, BuildDownloadArgs(it, signIn, folderOverride));
         using var p = Process.Start(psi)!;
         using var reg = ct.Register(() => { try { p.Kill(true); } catch { } });
         var err = new StringBuilder();
@@ -1317,52 +1724,59 @@ public static class Engine
         var name = ShortForCopy(Path.GetFileNameWithoutExtension(source));
         var target = Path.Combine(dir, name + ext);
         for (int n = 2; File.Exists(target); n++) target = Path.Combine(dir, $"{name} ({n}){ext}");
-        var tmp = target + ".part";
+        var tmp = ReserveTempFile(dir, ".clipharbor-anim-", ext);
 
-        var scale = o.AnimationWidth > 0 ? $"scale='min({o.AnimationWidth},iw)':-2:flags=lanczos" : "scale=iw:-2:flags=lanczos";
-        var args = new List<string> { "-hide_banner", "-nostdin", "-y", "-i", source, "-an", "-progress", "pipe:1", "-nostats" };
-        if (webp)
-            args.AddRange(new[] { "-vf", $"fps=20,{scale}", "-c:v", "libwebp_anim", "-lossless", "0", "-quality", "75", "-compression_level", "4", "-loop", "0", "-f", "webp" });
-        else
-            // A colour palette made from this clip keeps GIFs sharp and small.
-            args.AddRange(new[] { "-vf", $"fps=15,{scale},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle", "-loop", "0", "-f", "gif" });
-        args.Add(tmp);
-
-        it.Phase = "converting"; it.Progress = 0; it.Speed = 0; it.Eta = -1;
-        double duration = it.DurationSeconds;
-        var err = new StringBuilder();
-        using var p = Process.Start(Psi(ff, args))!;
-        using var reg = ct.Register(() => { try { p.Kill(true); } catch { } });
-        var errTask = Task.Run(async () =>
+        try
         {
-            string? l;
-            while ((l = await p.StandardError.ReadLineAsync()) != null)
+            var scale = o.AnimationWidth > 0 ? $"scale='min({o.AnimationWidth},iw)':-2:flags=lanczos" : "scale=iw:-2:flags=lanczos";
+            var args = new List<string> { "-hide_banner", "-nostdin", "-y", "-i", source, "-an", "-progress", "pipe:1", "-nostats" };
+            if (webp)
+                args.AddRange(new[] { "-vf", $"fps=20,{scale}", "-c:v", "libwebp_anim", "-lossless", "0", "-quality", "75", "-compression_level", "4", "-loop", "0", "-f", "webp" });
+            else
+                // A colour palette made from this clip keeps GIFs sharp and small.
+                args.AddRange(new[] { "-vf", $"fps=15,{scale},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle", "-loop", "0", "-f", "gif" });
+            args.Add(tmp);
+
+            it.Phase = "converting"; it.Progress = 0; it.Speed = 0; it.Eta = -1;
+            double duration = it.DurationSeconds;
+            var err = new StringBuilder();
+            using var p = Process.Start(Psi(ff, args))!;
+            using var reg = ct.Register(() => { try { p.Kill(true); } catch { } });
+            var errTask = Task.Run(async () =>
             {
-                lock (err) err.AppendLine(l);
-                var m = System.Text.RegularExpressions.Regex.Match(l, @"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)");
-                if (m.Success && duration <= 0)
-                    duration = int.Parse(m.Groups[1].Value) * 3600 + int.Parse(m.Groups[2].Value) * 60 + double.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
+                string? l;
+                while ((l = await p.StandardError.ReadLineAsync()) != null)
+                {
+                    lock (err) err.AppendLine(l);
+                    var m = System.Text.RegularExpressions.Regex.Match(l, @"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)");
+                    if (m.Success && duration <= 0)
+                        duration = int.Parse(m.Groups[1].Value) * 3600 + int.Parse(m.Groups[2].Value) * 60 + double.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
+                }
+            });
+            string? line;
+            while ((line = await p.StandardOutput.ReadLineAsync()) != null)
+            {
+                if (line.StartsWith("out_time_us=") && long.TryParse(line[12..], out var us) && duration > 0)
+                    it.Progress = Math.Clamp(us / 1e6 / duration, 0, 1);
             }
-        });
-        string? line;
-        while ((line = await p.StandardOutput.ReadLineAsync()) != null)
-        {
-            if (line.StartsWith("out_time_us=") && long.TryParse(line[12..], out var us) && duration > 0)
-                it.Progress = Math.Clamp(us / 1e6 / duration, 0, 1);
+            await p.WaitForExitAsync();
+            await errTask;
+            if (ct.IsCancellationRequested || p.ExitCode != 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                string e; lock (err) e = err.ToString();
+                if (!e.Contains("Video:"))
+                    throw new InvalidOperationException("That file has no picture, so it can't be turned into a " + (webp ? "WebP." : "GIF."));
+                throw new InvalidOperationException("Couldn't make the " + (webp ? "WebP" : "GIF") + ": " + CleanError(e));
+            }
+            for (int n = 2; ; n++)
+            {
+                try { File.Move(tmp, target); break; }
+                catch (IOException) when (File.Exists(target) && n < 1000) { target = Path.Combine(dir, $"{name} ({n}){ext}"); }
+            }
+            if (!keepSource) try { File.Delete(source); } catch { }
         }
-        await p.WaitForExitAsync();
-        await errTask;
-        if (ct.IsCancellationRequested || p.ExitCode != 0)
-        {
-            try { File.Delete(tmp); } catch { }
-            ct.ThrowIfCancellationRequested();
-            string e; lock (err) e = err.ToString();
-            if (!e.Contains("Video:"))
-                throw new InvalidOperationException("That file has no picture, so it can't be turned into a " + (webp ? "WebP." : "GIF."));
-            throw new InvalidOperationException("Couldn't make the " + (webp ? "WebP" : "GIF") + ": " + CleanError(e));
-        }
-        File.Move(tmp, target, true);
-        if (!keepSource) try { File.Delete(source); } catch { }
+        finally { try { File.Delete(tmp); } catch { } }
         it.FilePath = target;
         it.TotalBytes = new FileInfo(target).Length;
         it.Progress = 1; it.Phase = "";
@@ -1371,10 +1785,10 @@ public static class Engine
     static long ParseL(string[] p, int i) => i < p.Length && double.TryParse(p[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? (long)v : 0;
     static double ParseD(string[] p, int i) => i < p.Length && double.TryParse(p[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
 
-    static async Task DirectDownloadAsync(DownloadItem it, CancellationToken ct)
+    static async Task DirectDownloadAsync(DownloadItem it, CancellationToken ct, string? folderOverride = null)
     {
         it.AlreadyThere = "";
-        var folder = string.IsNullOrWhiteSpace(it.Options.Folder) ? AppState.DefaultFolder() : it.Options.Folder;
+        var folder = folderOverride ?? (string.IsNullOrWhiteSpace(it.Options.Folder) ? AppState.DefaultFolder() : it.Options.Folder);
         Directory.CreateDirectory(folder);
         var name = SafeName(string.IsNullOrWhiteSpace(it.Title) ? "download" : it.Title);
         // "Trailer v1.2" has a dot but no real file type, so only trust known media endings.
@@ -1382,10 +1796,14 @@ public static class Engine
         if (ending.Length == 0) try { ending = Path.GetExtension(new Uri(it.Url).AbsolutePath); } catch { }
         if (it.FileName.Length > 0) name = SafeName(it.FileName) + ending;
         else if (!IsMediaExt(Path.GetExtension(name))) name += ending;
-        var target = string.IsNullOrEmpty(it.FilePath) ? Path.Combine(folder, name) : it.FilePath;
+        var target = folderOverride != null
+            ? Path.Combine(folder, !string.IsNullOrEmpty(it.FilePath) ? Path.GetFileName(it.FilePath)
+                : !string.IsNullOrEmpty(it.RedownloadTarget) ? Path.GetFileName(it.RedownloadTarget)
+                : name)
+            : string.IsNullOrEmpty(it.FilePath) ? Path.Combine(folder, name) : it.FilePath;
         // Each download keeps its own partial file, so two that want the same name can't write into one.
         var part = $"{target}.{it.Id[..Math.Min(8, it.Id.Length)]}.part";
-        if (Settings.SkipExisting && File.Exists(target) && !File.Exists(part))
+        if (Settings.SkipExisting && !it.ForceRedownload && File.Exists(target) && !File.Exists(part))
         {
             // Already downloaded earlier: use that file instead of fetching it again.
             it.FilePath = target;
@@ -1394,69 +1812,144 @@ public static class Engine
             return;
         }
         long existing = File.Exists(part) ? new FileInfo(part).Length : 0;
+        // Only resume when we have a validator (strong ETag or Last-Modified) from the earlier run,
+        // so a file replaced on the server while paused can never be spliced into a corrupted download.
+        if (existing > 0 && string.IsNullOrEmpty(it.ResumeValidator))
+        {
+            try { File.Delete(part); } catch { }
+            existing = 0;
+        }
 
-        async Task<HttpResponseMessage> Send(long from)
+        async Task<HttpResponseMessage> Send(long from, string validator)
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, it.Url);
-            if (from > 0) req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(from, null);
+            if (from > 0 && validator.Length > 0)
+            {
+                req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(from, null);
+                req.Headers.TryAddWithoutValidation("If-Range", validator);
+            }
             return await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         }
-        var first = await Send(existing);
-        // The piece already saved is as long as the file or longer (it finished just before the app stopped,
-        // or the file on the server changed): start over, or every try would fail the same way.
-        if (existing > 0 && first.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
-        {
-            first.Dispose();
-            File.Delete(part);
-            existing = 0;
-            first = await Send(0);
-        }
-        using var resp = first;
-        resp.EnsureSuccessStatusCode();
-        bool resumed = existing > 0 && resp.StatusCode == System.Net.HttpStatusCode.PartialContent;
-        if (!resumed) existing = 0;
-        long total = (resp.Content.Headers.ContentLength ?? 0) + existing;
-        it.TotalBytes = total;
 
-        await using (var src = await resp.Content.ReadAsStreamAsync(ct))
-        await using (var dst = new FileStream(part, resumed ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 16, true))
+        var buf = new byte[1 << 16];
+        long limit = ParseLimit(Settings.SpeedLimit);
+        // Size reads to the speed budget when throttled so low limits (e.g. 10 KB/s) stay smooth and accurate.
+        int chunk = limit > 0 ? (int)Math.Clamp(limit / 4, 1024, buf.Length) : buf.Length;
+        var sw = Stopwatch.StartNew();
+        long sessionBytes = 0, winBytes = 0;
+        double lastT = 0;
+        int slices = 0;
+
+        while (true)
         {
-            var buf = new byte[1 << 16];
-            long done = existing;
-            var sw = Stopwatch.StartNew(); long winBytes = 0; double lastT = 0;
-            long limit = ParseLimit(Settings.SpeedLimit);
-            int n;
-            while ((n = await src.ReadAsync(buf, ct)) > 0)
+            var first = await Send(existing, it.ResumeValidator);
+            bool restart = existing > 0 && first.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable;
+            bool validResume = false;
+            if (!restart && existing > 0 && first.StatusCode == HttpStatusCode.PartialContent)
             {
-                await dst.WriteAsync(buf.AsMemory(0, n), ct);
-                done += n; winBytes += n;
-                var t = sw.Elapsed.TotalSeconds;
-                if (t - lastT >= 0.5)
+                var cr = first.Content.Headers.ContentRange;
+                validResume = cr is { HasRange: true, From: long rangeFrom } && rangeFrom == existing;
+                if (validResume && it.ResumeValidator.StartsWith('"') && first.Headers.ETag is { } ret
+                    && !string.Equals(ret.ToString(), it.ResumeValidator, StringComparison.Ordinal))
+                    validResume = false;
+                if (!validResume) restart = true;
+            }
+            if (restart)
+            {
+                first.Dispose();
+                try { File.Delete(part); } catch { }
+                existing = 0;
+                it.ResumeValidator = "";
+                first = await Send(0, "");
+            }
+            using var resp = first;
+            resp.EnsureSuccessStatusCode();
+            bool resumed = validResume && existing > 0 && resp.StatusCode == HttpStatusCode.PartialContent;
+            if (!resumed)
+            {
+                existing = 0;
+                it.ResumeValidator = ExtractResumeValidator(resp);
+            }
+            else if (ExtractResumeValidator(resp) is { Length: > 0 } updated)
+            {
+                it.ResumeValidator = updated;
+            }
+
+            var contentRange = resp.Content.Headers.ContentRange;
+            long? expectedSlice = resp.Content.Headers.ContentLength;
+            if (expectedSlice == null && resumed && contentRange is { HasRange: true, From: long f, To: long to } && to >= f)
+                expectedSlice = to - f + 1;
+            long total = contentRange is { HasLength: true, Length: long rangeLen }
+                ? rangeLen
+                : expectedSlice is long len ? len + existing : 0;
+            it.TotalBytes = total;
+
+            long done = existing;
+            long readThisSlice = 0;
+            await using (var src = await resp.Content.ReadAsStreamAsync(ct))
+            await using (var dst = new FileStream(part, resumed ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 16, true))
+            {
+                int n;
+                while ((n = await src.ReadAsync(buf.AsMemory(0, chunk), ct)) > 0)
                 {
-                    it.Speed = winBytes / (t - lastT); winBytes = 0; lastT = t;
-                    it.Eta = total > 0 && it.Speed > 0 ? (total - done) / it.Speed : -1;
-                }
-                it.DoneBytes = done;
-                it.Progress = total > 0 ? (double)done / total : 0;
-                if (limit > 0)
-                {
-                    var expected = (done - existing) / (double)limit;
-                    if (expected > t) await Task.Delay(TimeSpan.FromSeconds(Math.Min(1, expected - t)), ct);
+                    await dst.WriteAsync(buf.AsMemory(0, n), ct);
+                    done += n; readThisSlice += n; sessionBytes += n; winBytes += n;
+                    var t = sw.Elapsed.TotalSeconds;
+                    if (t - lastT >= 0.5)
+                    {
+                        it.Speed = winBytes / (t - lastT); winBytes = 0; lastT = t;
+                        it.Eta = total > 0 && it.Speed > 0 ? (total - done) / it.Speed : -1;
+                    }
+                    it.DoneBytes = done;
+                    it.Progress = total > 0 ? Math.Clamp((double)done / total, 0, 1) : 0;
+                    if (limit > 0)
+                    {
+                        var wait = sessionBytes / (double)limit - sw.Elapsed.TotalSeconds;
+                        if (wait > 0.005) await Task.Delay(TimeSpan.FromSeconds(wait), ct);
+                    }
                 }
             }
+
+            // Preserve the partial file and fail rather than committing a truncated response as Done.
+            if (expectedSlice is long need && readThisSlice < need)
+                throw new IOException("The download ended early before finishing. Try again to resume.");
+            if (total > 0 && done < total)
+            {
+                // Bounded 206 slice (e.g. bytes 500-749/1000): request the next range while we have progress and a validator.
+                if (readThisSlice <= 0 || string.IsNullOrEmpty(it.ResumeValidator) || ++slices > 1000)
+                    throw new IOException("The server only sent part of the file. Try again to resume.");
+                existing = done;
+                continue;
+            }
+            break;
         }
-        if (File.Exists(target) && !Settings.SkipExisting) File.Delete(target);
-        // A file that appeared under this name while downloading (another download finishing first) is kept:
-        // this one takes the next free number.
-        var b = Path.Combine(folder, Path.GetFileNameWithoutExtension(target));
-        var ext = Path.GetExtension(target);
-        for (int i = 2; ; i++)
+        if (!Settings.SkipExisting || it.ForceRedownload)
         {
-            try { File.Move(part, target); break; }
-            catch (IOException) when (File.Exists(target) && i < 1000) { target = $"{b} ({i}){ext}"; }
+            File.Move(part, target, true);
         }
+        else
+        {
+            // A file that appeared under this name while downloading (another download finishing first) is kept:
+            // this one takes the next free number.
+            var b = Path.Combine(folder, Path.GetFileNameWithoutExtension(target));
+            var ext = Path.GetExtension(target);
+            for (int i = 2; ; i++)
+            {
+                try { File.Move(part, target); break; }
+                catch (IOException) when (File.Exists(target) && i < 1000) { target = $"{b} ({i}){ext}"; }
+            }
+        }
+        it.ResumeValidator = "";
         it.FilePath = target;
         it.TotalBytes = new FileInfo(target).Length;
+    }
+
+    static string ExtractResumeValidator(HttpResponseMessage resp)
+    {
+        if (resp.Headers.ETag is { IsWeak: false } etag) return etag.ToString();
+        if (resp.Content.Headers.LastModified is { } lm && (resp.Headers.Date is not { } date || (date - lm).TotalSeconds >= 1))
+            return lm.ToString("R");
+        return "";
     }
 
     static long ParseLimit(string s)
@@ -1526,18 +2019,24 @@ public static class Engine
 
     /// <summary>Windows uses the "shared" ffmpeg build: ffmpeg.exe and ffprobe.exe share one set of library
     /// files (DLLs) instead of each carrying its own copy, which halves the download and the space used.
-    /// Everything is unpacked to a side folder first and then moved in, so a failure leaves the old copy working.</summary>
+    /// Everything is unpacked to a side folder first and swapped in with rollback, so a failure leaves the old copy working.</summary>
     static async Task InstallWindowsFfmpegAsync(IProgress<(string, double)> progress, CancellationToken ct)
     {
-        var zip = Path.Combine(ToolsDir, "ffmpeg.zip");
-        var stage = Path.Combine(ToolsDir, "ffmpeg-new");
+        var id = Guid.NewGuid().ToString("N")[..8];
+        var zip = Path.Combine(ToolsDir, $"ffmpeg-{id}.zip");
+        var stage = Path.Combine(ToolsDir, $"ffmpeg-new-{id}");
+        var backup = Path.Combine(ToolsDir, $"ffmpeg-old-{id}");
+        bool swapped = false;
         try
         {
+            // Clean up any leftover backups from an earlier update that happened while ffmpeg was still running.
+            foreach (var stale in Directory.EnumerateDirectories(ToolsDir, "ffmpeg-old-*"))
+                try { Directory.Delete(stale, true); } catch { }
+
             await FetchAsync(FfmpegBase + "ffmpeg-master-latest-win64-gpl-shared.zip", zip, "Video converter (ffmpeg)", progress, ct);
             progress.Report(("Unpacking video converter…", 1));
             await Task.Run(() =>
             {
-                if (Directory.Exists(stage)) Directory.Delete(stage, true);
                 Directory.CreateDirectory(stage);
                 using (var z = ZipFile.OpenRead(zip))
                     foreach (var e in z.Entries)
@@ -1549,15 +2048,56 @@ public static class Engine
                     }
                 if (!File.Exists(Path.Combine(stage, "ffmpeg.exe")) || !Directory.EnumerateFiles(stage, "avcodec-*.dll").Any())
                     throw new InvalidOperationException("The converter download didn't contain what was expected.");
-                // Old library files of another version would only take up space.
-                foreach (var old in Directory.EnumerateFiles(ToolsDir, "*.dll")) try { File.Delete(old); } catch { }
-                foreach (var f in Directory.EnumerateFiles(stage)) File.Move(f, Path.Combine(ToolsDir, Path.GetFileName(f)), true);
+
+                // Back up the existing converter and all its DLLs before moving the new files in.
+                // If anything fails partway, roll back so the working installation stays intact.
+                var existing = new List<string>();
+                foreach (var exe in new[] { "ffmpeg.exe", "ffprobe.exe" })
+                {
+                    var p = Path.Combine(ToolsDir, exe);
+                    if (File.Exists(p)) existing.Add(p);
+                }
+                existing.AddRange(Directory.EnumerateFiles(ToolsDir, "*.dll"));
+
+                var backedUp = new List<string>();
+                var installed = new List<string>();
+                Directory.CreateDirectory(backup);
+                try
+                {
+                    foreach (var old in existing)
+                    {
+                        var name = Path.GetFileName(old);
+                        File.Move(old, Path.Combine(backup, name));
+                        backedUp.Add(name);
+                    }
+                    foreach (var f in Directory.EnumerateFiles(stage))
+                    {
+                        var name = Path.GetFileName(f);
+                        File.Move(f, Path.Combine(ToolsDir, name));
+                        installed.Add(name);
+                    }
+                    swapped = true;
+                }
+                catch
+                {
+                    foreach (var name in installed)
+                        try { File.Delete(Path.Combine(ToolsDir, name)); } catch { }
+                    foreach (var name in backedUp)
+                        try { File.Move(Path.Combine(backup, name), Path.Combine(ToolsDir, name), true); } catch { }
+                    throw;
+                }
             }, ct);
         }
         finally
         {
             try { File.Delete(zip); } catch { }
             try { if (Directory.Exists(stage)) Directory.Delete(stage, true); } catch { }
+            try
+            {
+                if (Directory.Exists(backup) && (swapped || !Directory.EnumerateFileSystemEntries(backup).Any()))
+                    Directory.Delete(backup, true);
+            }
+            catch { }
         }
         ForgetTools();
     }

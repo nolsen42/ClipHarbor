@@ -44,15 +44,18 @@ public sealed class YtDlpRunner : IYtDlpRunner
 
     public async Task<(int code, string stdout, string stderr)> RunAsync(IReadOnlyList<string> args, Action<string>? onLine, CancellationToken ct)
     {
-        await _ready;
+        await _ready.WaitAsync(ct);
+        ct.ThrowIfCancellationRequested();
         return await Task.Run(() =>
         {
+            ct.ThrowIfCancellationRequested();
             UseAppClassLoader();
             // The link is the last argument (after "--"); the library adds yt-dlp, Python and --ffmpeg-location itself.
             var req = new YoutubeDLRequest(new List<string>());
             req.AddCommands(args.ToList());
             var id = Guid.NewGuid().ToString("N");
             using var reg = ct.Register(() => { try { YoutubeDL.Instance.DestroyProcessById(id); } catch { } });
+            if (ct.IsCancellationRequested) return (-1, "", "Canceled");
             try
             {
                 var res = YoutubeDL.Instance.Execute(req, id, onLine == null ? null : new LineCallback(onLine));
@@ -60,7 +63,7 @@ public sealed class YtDlpRunner : IYtDlpRunner
             }
             catch (YoutubeDL.CanceledException) { return (-1, "", "Canceled"); }
             catch (YoutubeDLException ex) { return (1, "", ex.Message ?? "yt-dlp failed"); }
-        }, CancellationToken.None);
+        }, ct);
     }
 
     /// <summary>Keeps yt-dlp current (sites change often). Returns the new version, or null if nothing changed.</summary>

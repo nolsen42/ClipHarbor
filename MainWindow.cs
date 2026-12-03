@@ -45,7 +45,10 @@ public class MainWindow : Window
     TextBlock? _smartLabel, _smartDot, _smartDesc;
     CancellationTokenSource? _analyzeCts, _batchCts, _updateCts;
     Action? _bannerAction;
-    bool _dirty, _quitting, _workStarted;
+    bool _dirty, _quitting, _workStarted, _installingEngine, _waitingForEngine, _drainingIncoming;
+    readonly Queue<List<string>> _incoming = new();
+    Task _incomingTask = Task.CompletedTask;
+    const string EngineMissing = "\0ENGINE_MISSING";
     readonly Action _shutdown;
     readonly List<string> _startLinks;
 
@@ -231,6 +234,7 @@ public class MainWindow : Window
         if (_readyProgram is not { } program) return;
         _readyProgram = null;
         _quitting = true;
+        SingleInstance.StopListening();
         foreach (var c in _running.Values) c.Cancel();
         foreach (var it in _state.Items.Where(i => i.Status == ItemStatus.Downloading)) it.Status = ItemStatus.Queued;
         _state.Save();
@@ -289,6 +293,7 @@ public class MainWindow : Window
             active = false;
             // Hand over: save everything, start the new version, and close this one.
             _quitting = true;
+            SingleInstance.StopListening();
             foreach (var c in _running.Values) c.Cancel();
             foreach (var it in _state.Items.Where(i => i.Status == ItemStatus.Downloading)) it.Status = ItemStatus.Queued;
             _state.Save();
@@ -335,6 +340,7 @@ public class MainWindow : Window
     {
         if (_quitting) return;
         _quitting = true;
+        SingleInstance.StopListening();
         _updateCts?.Cancel();
         foreach (var c in _running.Values) c.Cancel();
         foreach (var it in _state.Items.Where(i => i.Status == ItemStatus.Downloading)) it.Status = ItemStatus.Queued;
@@ -351,6 +357,7 @@ public class MainWindow : Window
             if (!await Dialog.Ask(this, "ClipHarbor", "Downloads are still running. They'll pause and you can resume them next time. Quit now?", "Quit", "Keep downloading")) return;
         }
         _quitting = true;
+        SingleInstance.StopListening();
         _updateCts?.Cancel();
         foreach (var c in _running.Values) c.Cancel();
         foreach (var it in _state.Items.Where(i => i.Status == ItemStatus.Downloading)) it.Status = ItemStatus.Paused;
@@ -408,7 +415,7 @@ public class MainWindow : Window
             new NavItem { Header = true, Text = "Follow" },
             new NavItem { Key = "subs", Text = "Subscriptions", Glyph = Icons.Star },
         });
-        _nav.FooterClicked += async () => await OpenSettings();
+        _nav.FooterClicked += async () => await OpenSettings(SettingsDialog.TabEngineAbout);
         _ = RefreshFooter();
         _nav.Build();
         _nav.Selected += Navigate;
@@ -417,7 +424,13 @@ public class MainWindow : Window
         _bannerBtn.Margin = new Thickness(12, 0, 6, 0);
         _bannerBtn.VerticalAlignment = _bannerClose.VerticalAlignment = VerticalAlignment.Center;
         _bannerBtn.Click += (_, _) => _bannerAction?.Invoke();
-        _bannerClose.Click += (_, _) => { _batchCts?.Cancel(); _analyzeCts?.Cancel(); _updateCts?.Cancel(); _showQuietUpdate = _restartAfterQuietUpdate = false; HideBanner(); };
+        _bannerClose.Click += (_, _) =>
+        {
+            if (_waitingForEngine) _incoming.Clear();
+            _batchCts?.Cancel(); _analyzeCts?.Cancel(); _updateCts?.Cancel();
+            _showQuietUpdate = _restartAfterQuietUpdate = false;
+            HideBanner();
+        };
         var bannerContent = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { _bannerText, _bannerBar } };
         var bannerDock = new DockPanel();
         DockPanel.SetDock(_bannerClose, Dock.Right); DockPanel.SetDock(_bannerBtn, Dock.Right);
@@ -456,6 +469,7 @@ public class MainWindow : Window
 
     void HideBanner()
     {
+        _setupBanner = _waitingForEngine = false;
         _bannerBar.IsVisible = false;
         _bannerBar.IsIndeterminate = false;
         _bannerBar.Classes.Set("finishing", false);
@@ -465,7 +479,7 @@ public class MainWindow : Window
 
     void ShowBanner(string text, string? button, Action? action, bool warn = false)
     {
-        _setupBanner = false;
+        _setupBanner = _waitingForEngine = false;
         _bannerBar.IsVisible = false;
         _bannerBar.IsIndeterminate = false;
         _bannerBar.Classes.Set("finishing", false);
@@ -557,12 +571,60 @@ public class MainWindow : Window
         await AddLinks(text);
     }
 
-    /// <summary>Links given on the command line, by a second start, or sent from the browser (clipharbor://).</summary>
-    public async Task HandleIncoming(IEnumerable<string> links)
+    /// <summary>Links given on the command line, by a second start, or sent from the browser (clipharbor://).
+    /// Serialized so rapid hand-offs never cancel one another while being analyzed.</summary>
+    public Task HandleIncoming(IEnumerable<string> links)
+    {
+        var list = links.Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
+        if (list.Count == 0) return Task.CompletedTask;
+        _incoming.Enqueue(list);
+        if (_waitingForEngine || _installingEngine) return Task.CompletedTask;
+        return EnsureIncomingDraining();
+    }
+
+    Task EnsureIncomingDraining()
+    {
+        if (_drainingIncoming) return _incomingTask;
+        _drainingIncoming = true;
+        var task = DrainIncomingAsync();
+        if (_drainingIncoming) _incomingTask = task;
+        return task;
+    }
+
+    async Task DrainIncomingAsync()
+    {
+        try
+        {
+            while (_incoming.Count > 0 && !_quitting)
+            {
+                var batch = _incoming.Dequeue();
+                await ProcessIncomingAsync(batch);
+                // Pause draining while waiting for one-time engine setup; InstallEngine resumes it.
+                if (_waitingForEngine || _installingEngine) break;
+            }
+        }
+        finally
+        {
+            _drainingIncoming = false;
+            _incomingTask = Task.CompletedTask;
+        }
+    }
+
+    void PrependIncoming(List<string> rest)
+    {
+        if (rest.Count == 0) return;
+        var existing = _incoming.ToList();
+        _incoming.Clear();
+        _incoming.Enqueue(rest);
+        foreach (var b in existing) _incoming.Enqueue(b);
+    }
+
+    async Task ProcessIncomingAsync(List<string> links)
     {
         var plain = new List<string>();
-        foreach (var l in links)
+        for (int i = 0; i < links.Count; i++)
         {
+            var l = links[i];
             if (!BrowserLink.IsLink(l)) { plain.Add(l); continue; }
             if (!BrowserLink.TryParse(l, out var url, out var gif))
             {
@@ -579,7 +641,13 @@ public class MainWindow : Window
                 o.Format = s.LastOptions.Kind == MediaKind.Animation ? s.LastOptions.Format : "gif";
                 o.AnimationWidth = s.LastOptions.Kind == MediaKind.Animation ? s.LastOptions.AnimationWidth : 480;
             }
-            await AnalyzeAndQueue(url, o, quiet: s.SmartMode);
+            if (await AnalyzeAndQueue(url, o, quiet: s.SmartMode) == EngineMissing)
+            {
+                var rest = new List<string>(plain);
+                if (i + 1 < links.Count) rest.AddRange(links.GetRange(i + 1, links.Count - (i + 1)));
+                PrependIncoming(rest);
+                return;
+            }
         }
         if (plain.Count > 0) await AddLinks(string.Join("\n", plain));
     }
@@ -620,6 +688,17 @@ public class MainWindow : Window
         for (int i = 0; i < urls.Count && !batch.IsCancellationRequested; i++)
         {
             var why = await AnalyzeAndQueue(urls[i], preset, quiet: true, Lang.T("Looking at link {0} of {1}…", i + 1, urls.Count), batch.Token);
+            if (why == EngineMissing)
+            {
+                // Keep all unprocessed links and the batch's chosen preset so installing the engine resumes them.
+                var remaining = urls.GetRange(i, urls.Count - i);
+                var batchPreset = preset.Clone();
+                if (_batchCts == batch) _batchCts = null;
+                ShowBanner($"To download from video sites, install the free download engine first (one time, {Engine.InstallSize}).",
+                    "Install now", () => _ = InstallEngine(() => AddBatch(remaining, batchPreset)), true);
+                _setupBanner = _waitingForEngine = true;
+                return;
+            }
             if (why != null) failed.Add((urls[i], why));
             else if (!batch.IsCancellationRequested) added++;
         }
@@ -654,17 +733,21 @@ public class MainWindow : Window
             catch (OperationCanceledException) { return null; }
             catch (InvalidOperationException ex) when (ex.Message == "ENGINE_MISSING")
             {
-                // No engine: the other links would fail the same way.
-                _batchCts?.Cancel();
-                ShowBanner($"To download from video sites, install the free download engine first (one time, {Engine.InstallSize}).", "Install now", () => _ = InstallEngine(url), true);
-                _setupBanner = true;
-                return null;
+                if (counter != null) return EngineMissing;
+                var savedPreset = preset?.Clone();
+                ShowBanner($"To download from video sites, install the free download engine first (one time, {Engine.InstallSize}).",
+                    "Install now", () => _ = InstallEngine(() => AnalyzeAndQueue(
+                        url,
+                        savedPreset ?? (_state.Settings.SmartMode ? _state.Settings.SmartOptions : null),
+                        savedPreset != null ? quiet : _state.Settings.SmartMode)), true);
+                _setupBanner = _waitingForEngine = true;
+                return EngineMissing;
             }
             catch (SignInNeededException ex)
             {
                 if (counter != null) return ex.Message;
-                // Settings first, then try the link again with the new sign-in choice.
-                ShowBanner(ex.Message, "Open Settings", async () => { await OpenSettings(); await AnalyzeAndQueue(url, preset, quiet); }, true);
+                // Settings first, then try the link again with the new sign-in choice (only if saved).
+                ShowBanner(ex.Message, "Open Settings", async () => { if (await OpenSettings(SettingsDialog.TabDownloading)) await AnalyzeAndQueue(url, preset, quiet); }, true);
                 return null;
             }
             catch (Exception ex)
@@ -738,8 +821,11 @@ public class MainWindow : Window
         Changed();
     }
 
-    async Task InstallEngine(string? retryUrl)
+    async Task InstallEngine(Func<Task>? resumeAfter)
     {
+        if (_installingEngine) return;
+        _installingEngine = true;
+        _waitingForEngine = false;
         bool active = true;
         ShowBannerProgress("Installing download engine — " + Lang.T("Downloading…"), 0, indeterminate: true);
         var prog = new Progress<(string text, double frac)>(p =>
@@ -752,14 +838,18 @@ public class MainWindow : Window
         {
             await Engine.InstallEngineAsync(prog, true, CancellationToken.None);
             active = false;
+            _installingEngine = false;
             ShowBanner("Download engine installed. You're all set.", null, null);
             _ = RefreshFooter();
-            if (retryUrl != null) await AnalyzeAndQueue(retryUrl, _state.Settings.SmartMode ? _state.Settings.SmartOptions : null, _state.Settings.SmartMode);
+            if (resumeAfter != null) await resumeAfter();
+            if (_incoming.Count > 0 && !_quitting && !_waitingForEngine) await EnsureIncomingDraining();
         }
         catch (Exception ex)
         {
             active = false;
-            ShowBanner("Couldn't install the engine: " + ex.Message, "Try again", () => _ = InstallEngine(retryUrl), true);
+            _installingEngine = false;
+            ShowBanner("Couldn't install the engine: " + ex.Message, "Try again", () => _ = InstallEngine(resumeAfter), true);
+            _waitingForEngine = resumeAfter != null || _incoming.Count > 0;
         }
     }
 
@@ -857,9 +947,9 @@ public class MainWindow : Window
         Changed();
     }
 
-    async Task<bool> OpenSettings()
+    async Task<bool> OpenSettings(int tab = SettingsDialog.TabGeneral)
     {
-        var d = new SettingsDialog(_state.Settings);
+        var d = new SettingsDialog(_state.Settings, tab);
         var ok = await d.ShowDialog<bool?>(this) == true;
         await AfterSettings(d, ok);
         return ok;
@@ -879,6 +969,32 @@ public class MainWindow : Window
         if (d.UpdateRequested && d.FoundUpdate != null) { _update = d.FoundUpdate; await UpdateNowAsync(); }
         else if (_readyProgram != null && d.FoundUpdate != null) ShowRestartBanner();
         else if (d.FoundUpdate != null) { _update = d.FoundUpdate; ShowUpdateBanner(); }
+        else if (ok && d.LanguageChanged && Lang.Resolve(_state.Settings.Language) != Lang.Current)
+            ShowLanguageRestartBanner();
+    }
+
+    void ShowLanguageRestartBanner()
+    {
+        if (_readyProgram != null)
+            ShowBanner("Restart ClipHarbor to use the new language.", "Restart now", () => RestartIntoUpdate(hidden: false));
+        else if (Updater.CanRestartSelf)
+            ShowBanner("Restart ClipHarbor to use the new language.", "Restart now", RestartApp);
+        else
+            ShowBanner("Restart ClipHarbor to use the new language.", null, null);
+    }
+
+    void RestartApp()
+    {
+        if (!Updater.CanRestartSelf || Platform.AppPath is not { Length: > 0 } program) return;
+        _quitting = true;
+        SingleInstance.StopListening();
+        _updateCts?.Cancel();
+        foreach (var c in _running.Values) c.Cancel();
+        foreach (var it in _state.Items.Where(i => i.Status == ItemStatus.Downloading)) it.Status = ItemStatus.Queued;
+        _state.Save();
+        Updater.Launch(program, hidden: false, afterUpdate: false);
+        Close();
+        _shutdown();
     }
 
     // ---------------- row actions ----------------
@@ -920,7 +1036,11 @@ public class MainWindow : Window
     /// <summary>"Open Settings" on a failed download: after the settings are saved, it tries again.</summary>
     async Task FixInSettings(DownloadItem it)
     {
-        if (!await OpenSettings() || it.Status != ItemStatus.Failed) return;
+        bool engineHint = it.Message.Contains("engine", StringComparison.OrdinalIgnoreCase)
+            || it.Message.Contains("converter", StringComparison.OrdinalIgnoreCase)
+            || it.Message.Contains("ffmpeg", StringComparison.OrdinalIgnoreCase);
+        int tab = engineHint ? SettingsDialog.TabEngineAbout : SettingsDialog.TabDownloading;
+        if (!await OpenSettings(tab) || it.Status != ItemStatus.Failed) return;
         it.Status = ItemStatus.Queued; it.Message = "";
         Changed();
     }
@@ -936,13 +1056,38 @@ public class MainWindow : Window
         var list = items.ToList();
         if (list.Count == 0) return;
         if (deleteFiles && !await Dialog.Ask(this, "Delete files", $"Delete {list.Count} file(s) from your computer?", "Delete", "Cancel")) return;
+        var failed = new List<(DownloadItem item, string name, string why)>();
         foreach (var it in list)
         {
             if (_running.TryGetValue(it.Id, out var c)) c.Cancel();
-            if (deleteFiles && File.Exists(it.FilePath)) try { File.Delete(it.FilePath); } catch { }
+            if (deleteFiles && File.Exists(it.FilePath))
+            {
+                try { File.Delete(it.FilePath); }
+                catch (Exception ex)
+                {
+                    failed.Add((it, Path.GetFileName(it.FilePath), ex.Message));
+                    continue;
+                }
+            }
+            Engine.CleanupRedownloadStage(it);
             _state.Items.Remove(it);
         }
         Changed();
+        if (failed.Count == 1)
+        {
+            var (item, name, why) = failed[0];
+            ShowBanner($"Couldn't delete \"{name}\": {why}", "Try again", () => _ = Remove(new[] { item }.Where(i => _state.Items.Contains(i)), true), true);
+        }
+        else if (failed.Count > 1)
+        {
+            var names = string.Join(", ", failed.Take(3).Select(f => f.name)) + (failed.Count > 3 ? $" (+{failed.Count - 3} more)" : "");
+            ShowBanner($"Couldn't delete {failed.Count} files ({names}). They may be open in another app.", "Details", async () =>
+            {
+                var detail = string.Join("\n\n", failed.Select(f => f.name + "\n" + f.why));
+                if (await Dialog.Ask(this, "Files that couldn't be deleted", Lang.Keep(detail), "Try again", "Close"))
+                    await Remove(failed.Select(f => f.item).Where(i => _state.Items.Contains(i)), true);
+            }, true);
+        }
     }
 
     void OpenFile(DownloadItem it)
@@ -1006,7 +1151,16 @@ public class MainWindow : Window
         if (sel.Any(i => i.Status is ItemStatus.Paused or ItemStatus.Failed or ItemStatus.Canceled))
             Add("Resume / try again", () => { foreach (var i in sel) if (i.Status is ItemStatus.Paused or ItemStatus.Failed or ItemStatus.Canceled) { i.Status = ItemStatus.Queued; i.Message = ""; } Changed(); });
         if (sel.Any(i => i.Status == ItemStatus.Done))
-            Add("Download again", () => { foreach (var i in sel.Where(i => i.Status == ItemStatus.Done)) { i.Status = ItemStatus.Queued; i.FilePath = ""; i.Progress = 0; } Changed(); });
+            Add("Download again", () =>
+            {
+                foreach (var i in sel.Where(i => i.Status == ItemStatus.Done))
+                {
+                    if (!string.IsNullOrEmpty(i.FilePath)) i.RedownloadTarget = i.FilePath;
+                    i.PendingStageStem = ""; i.PendingStageOverwrite = false;
+                    i.Status = ItemStatus.Queued; i.FilePath = ""; i.Progress = 0; i.DoneBytes = 0; i.Message = ""; i.ResumeValidator = ""; i.ForceRedownload = true;
+                }
+                Changed();
+            });
         if (one?.Status == ItemStatus.Done && IsVideoFile(one.FilePath))
         {
             Sep();
@@ -1026,7 +1180,16 @@ public class MainWindow : Window
             Add("Change quality or format…", async () =>
             {
                 var d = new OptionsDialog(null, one.Options, "Choices for this download");
-                if (await d.ShowDialog<bool?>(this) == true) { if (_running.TryGetValue(one.Id, out var c)) c.Cancel(); one.Options = d.Result.Clone(); one.Status = ItemStatus.Queued; one.Progress = 0; one.FilePath = ""; one.Message = ""; Changed(); }
+                if (await d.ShowDialog<bool?>(this) == true)
+                {
+                    if (_running.TryGetValue(one.Id, out var c)) c.Cancel();
+                    if (string.IsNullOrEmpty(one.RedownloadTarget) && !string.IsNullOrEmpty(one.FilePath)) one.RedownloadTarget = one.FilePath;
+                    bool hadFile = !string.IsNullOrEmpty(one.RedownloadTarget);
+                    one.PendingStageStem = ""; one.PendingStageOverwrite = false;
+                    one.Options = d.Result.Clone(); one.Status = ItemStatus.Queued; one.Progress = 0; one.DoneBytes = 0; one.FilePath = ""; one.Message = ""; one.ResumeValidator = "";
+                    if (hadFile) one.ForceRedownload = true;
+                    Changed();
+                }
             });
         Sep();
         Add("Remove from list", () => _ = Remove(sel, false));
@@ -1113,6 +1276,7 @@ public class MainWindow : Window
 
     void Tick()
     {
+        if (_quitting) return;
         int max = Math.Max(1, _state.Settings.MaxConcurrent);
         int running = _running.Count;
         foreach (var it in _state.Items.Where(i => i.Status == ItemStatus.Queued).OrderBy(i => i.Added).ToList())
@@ -1137,9 +1301,9 @@ public class MainWindow : Window
         if (_dirty && _shot == null)
         {
             _dirty = false;
-            string? text = null;
-            try { text = _state.Snapshot(); } catch { _dirty = true; }
-            if (text != null) _ = Task.Run(() => AppState.Write(text));
+            AppState.StateSnapshot? snap = null;
+            try { snap = _state.Snapshot(); } catch { _dirty = true; }
+            if (snap is { } s) _ = Task.Run(() => AppState.Write(s));
         }
     }
 
@@ -1153,7 +1317,7 @@ public class MainWindow : Window
         _ = Task.Run(async () =>
         {
             string? error = null; bool canceled = false;
-            try { await Engine.RunDownloadAsync(it, cts.Token); }
+            try { await Engine.RunDownloadAsync(it, cts.Token, async p => await Dispatcher.UIThread.InvokeAsync(() => _state.IsOwnedByOther(it, p))); }
             catch (OperationCanceledException) { canceled = true; }
             catch (Exception ex) { if (cts.IsCancellationRequested) canceled = true; else error = ex.Message; }
             Dispatcher.UIThread.Post(() =>

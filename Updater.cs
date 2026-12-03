@@ -23,6 +23,15 @@ public static class Updater
     public static string CurrentText => Current.ToString(3);
 
     public const string AfterUpdateFlag = "--after-update";
+    public const string RestartFlag = "--restarting";
+
+    /// <summary>True when <paramref name="exePath"/> is the shared .NET host ("dotnet" / "dotnet.exe"), not ClipHarbor itself.</summary>
+    static bool IsDotNetHost(string exePath) =>
+        Path.GetFileNameWithoutExtension(exePath).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether this copy can restart itself directly (false when launched via bare "dotnet ClipHarbor.dll").</summary>
+    public static bool CanRestartSelf =>
+        Platform.AppPath is { Length: > 0 } exe && !IsDotNetHost(exe);
 
     static Version Normalize(Version v) => new(v.Major, v.Minor, Math.Max(0, v.Build));
 
@@ -75,28 +84,49 @@ public static class Updater
         return exePath;
     }
 
-    /// <summary>Whether this copy can replace itself (it can't from a read-only place such as Program Files).</summary>
+    /// <summary>Whether this copy can replace itself (it can't from a read-only place such as Program Files,
+    /// or when started through the shared .NET host).</summary>
     public static bool CanInstall(UpdateInfo u, string exePath)
     {
-        if (u.AssetUrl.Length == 0) return false;
-        if (Platform.IsMac && !InstallTarget(exePath).EndsWith(".app", StringComparison.OrdinalIgnoreCase)) return false;
+        if (u.AssetUrl.Length == 0 || string.IsNullOrWhiteSpace(exePath) || IsDotNetHost(exePath)) return false;
+        var target = InstallTarget(exePath);
+        if (Platform.IsMac && !target.EndsWith(".app", StringComparison.OrdinalIgnoreCase)) return false;
+        string? created = null;
         try
         {
-            var dir = Path.GetDirectoryName(InstallTarget(exePath))!;
-            var probe = Path.Combine(dir, ".clipharbor-write-test");
-            File.WriteAllText(probe, "");
-            File.Delete(probe);
-            return true;
+            var dir = Path.GetDirectoryName(target);
+            if (string.IsNullOrEmpty(dir)) return false;
+            for (int i = 0; i < 16; i++)
+            {
+                var probe = Path.Combine(dir, $".clipharbor-write-test-{Guid.NewGuid():N}");
+                try
+                {
+                    using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                    created = probe;
+                    return true;
+                }
+                catch (IOException) when (File.Exists(probe)) { }
+            }
+            return false;
         }
         catch { return false; }
+        finally
+        {
+            if (created != null) try { File.Delete(created); } catch { }
+        }
     }
 
     /// <summary>Downloads the update, checks it, and puts it in place of <paramref name="exePath"/>.
     /// Returns the program to start. The old copy is kept next to it as ".old" until the new one runs.</summary>
     public static async Task<string> InstallAsync(UpdateInfo u, string exePath, IProgress<(string, double)> progress, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(exePath) || IsDotNetHost(exePath))
+            throw new InvalidOperationException("ClipHarbor can't replace itself when started through the .NET host.");
         var target = InstallTarget(exePath);
-        var dir = Path.GetDirectoryName(target)!;
+        if (Platform.IsMac && !target.EndsWith(".app", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("ClipHarbor can only replace itself when running from an .app bundle.");
+        var dir = Path.GetDirectoryName(target)
+            ?? throw new InvalidOperationException("Couldn't find the folder to update.");
         // Work next to the app, so moving files never has to cross drives.
         var work = Path.Combine(dir, ".clipharbor-update");
         if (Directory.Exists(work)) Directory.Delete(work, true);
@@ -206,10 +236,10 @@ public static class Updater
         if (p.ExitCode != 0) throw new InvalidOperationException($"Couldn't unpack the update ({exe}): {err.Trim()}");
     }
 
-    /// <summary>Starts the new version; it waits for this copy to close before taking over.</summary>
-    public static void Launch(string program, bool hidden = false)
+    /// <summary>Starts the new (or current) version; it waits for this copy to close before taking over.</summary>
+    public static void Launch(string program, bool hidden = false, bool afterUpdate = true)
     {
-        var args = new List<string> { AfterUpdateFlag, Environment.ProcessId.ToString() };
+        var args = new List<string> { afterUpdate ? AfterUpdateFlag : RestartFlag, Environment.ProcessId.ToString() };
 #if !ANDROID // (phones hand the APK to Android's installer instead)
         if (hidden) args.Add(StartAtLogin.Flag); // stay in the tray, like the copy it replaces
 #endif
@@ -253,11 +283,17 @@ public static class Updater
     /// <summary>The release page of the running version, for "What's new".</summary>
     public static string CurrentReleasePage => $"https://github.com/{Repo}/releases/tag/v{CurrentText}";
 
+    /// <summary>Waits for a previous ClipHarbor instance to exit before claiming the single-instance lock.</summary>
+    public static void WaitForPrevious(int oldPid)
+    {
+        try { using var old = Process.GetProcessById(oldPid); old.WaitForExit(20000); } catch { }
+    }
+
     /// <summary>Called early by the new version: wait for the old one to exit, then tidy up its leftovers.</summary>
     public static void FinishUpdate(int oldPid)
     {
         JustUpdated = true;
-        try { using var old = Process.GetProcessById(oldPid); old.WaitForExit(20000); } catch { }
+        WaitForPrevious(oldPid);
         if (Platform.AppPath is { } p) DeleteOld(InstallTarget(p));
     }
 }

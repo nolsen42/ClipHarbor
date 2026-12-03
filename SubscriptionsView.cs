@@ -103,7 +103,7 @@ public class SubscriptionsView : DockPanel
         _add.IsEnabled = false; _add.Content = Ui.Content("Looking…", Icons.Plus);
         LinkInfo info;
         // A playlist is read whole (it gets new videos anywhere, usually at the end); a channel's newest 50 are enough.
-        try { info = await Engine.AnalyzeAsync(url, CancellationToken.None, IsPlaylistLink(url) ? WholeList : 50); }
+        try { info = await Engine.AnalyzeAsync(url, CancellationToken.None, IsPlaylistLink(url) ? 0 : 50); }
         catch (Exception ex) { await Dialog.Info(_main, "Subscriptions", "Couldn't read that link: " + ex.Message); return; }
         finally { _add.IsEnabled = true; _add.Content = Ui.Content("Add subscription", Icons.Plus); }
         if (!info.IsPlaylist)
@@ -113,13 +113,20 @@ public class SubscriptionsView : DockPanel
         }
         var d = new OptionsDialog(null, _state.Settings.LastOptions, "Subscribe to " + (info.Title.Length > 0 ? info.Title : "channel"));
         if (await d.ShowDialog<bool?>(_main) != true) return;
-        var sub = new Subscription { Url = url, Name = info.Title.Length > 0 ? info.Title : url, Options = d.Result.Clone(), LastChecked = DateTime.Now, WholeListSeen = IsPlaylistLink(url) };
+        var sub = new Subscription { Url = url, Name = info.Title.Length > 0 ? info.Title : url, Options = d.Result.Clone(), LastChecked = DateTime.Now, WholeListSeen = IsPlaylistLink(url), UncappedListSeen = IsPlaylistLink(url) };
         foreach (var e in info.Entries) sub.Seen.Add(e.Id);
         sub.LastResult = $"Following · {info.Entries.Count} existing videos skipped";
         _state.Subscriptions.Add(sub);
         int recent = Math.Min(5, info.Entries.Count);
-        if (recent > 0 && await Dialog.Ask(_main, "Subscriptions", $"Also download the newest {recent} videos now?"))
-            _main.Queue(info, sub.Options, info.Entries.Take(recent).ToList(), sub.Name);
+        if (recent > 0)
+        {
+            var (picked, byDate) = PickInitialEntries(info.Entries, recent);
+            var question = byDate
+                ? $"Also download the newest {recent} videos now?"
+                : $"Also download the first {recent} videos now?";
+            if (await Dialog.Ask(_main, "Subscriptions", question))
+                _main.Queue(info, sub.Options, picked, sub.Name);
+        }
         _main.Changed();
         Rebuild();
     }
@@ -150,7 +157,21 @@ public class SubscriptionsView : DockPanel
             await CheckAll(manual: false);
     }
 
-    const int WholeList = 2000;
+    /// <summary>Picks up to <paramref name="count"/> initial videos when adding a subscription.
+    /// Uses publish dates when every entry has one (so oldest-first playlists still get the newest videos);
+    /// otherwise takes the first <paramref name="count"/> in list order and signals <c>byDate: false</c>.</summary>
+    public static (List<PlaylistEntry> entries, bool byDate) PickInitialEntries(List<PlaylistEntry> all, int count)
+    {
+        if (count <= 0 || all.Count == 0) return (new(), false);
+        if (all.All(e => e.PublishedUnix is > 0))
+            return (all.Select((e, i) => (e, i))
+                .OrderByDescending(x => x.e.PublishedUnix!.Value)
+                .ThenBy(x => x.i)
+                .Take(count)
+                .Select(x => x.e)
+                .ToList(), true);
+        return (all.Take(count).ToList(), false);
+    }
 
     /// <summary>A playlist link (YouTube's list=…) rather than a channel.</summary>
     static bool IsPlaylistLink(string url) =>
@@ -165,14 +186,28 @@ public class SubscriptionsView : DockPanel
 
         if (IsPlaylistLink(s.Url))
         {
-            // Playlists get new videos anywhere (usually at the end) and can be reordered, so the whole list is read.
-            var all = await Engine.AnalyzeAsync(s.Url, CancellationToken.None, WholeList);
+            // Playlists get new videos anywhere (usually at the end) and can be reordered, so read the full list (no --playlist-end cap).
+            var all = await Engine.AnalyzeAsync(s.Url, CancellationToken.None);
             var unseen = all.Entries.Where(e => !Seen(e)).ToList();
-            if (s.WholeListSeen) return (all, unseen);
-            // Subscribed with an older version, which only remembered the first 50: the rest isn't new.
-            Remember(unseen);
-            s.WholeListSeen = true;
-            return (all, new());
+            if (!s.WholeListSeen)
+            {
+                // Subscribed with an older version that only remembered the first 50: the rest isn't new.
+                Remember(unseen);
+                s.WholeListSeen = s.UncappedListSeen = true;
+                return (all, new());
+            }
+            if (!s.UncappedListSeen)
+            {
+                // Older versions capped playlist checks at 2,000 entries: record any previously-invisible tail
+                // beyond #2,000 once as seen without queueing it, while still catching new videos in the first 2,000.
+                s.UncappedListSeen = true;
+                if (all.Entries.Count > 2000)
+                {
+                    Remember(all.Entries.Skip(2000).Where(e => !Seen(e)));
+                    unseen = all.Entries.Take(2000).Where(e => !Seen(e)).ToList();
+                }
+            }
+            return (all, unseen);
         }
 
         int limit = 30;
@@ -219,18 +254,19 @@ public class SubscriptionsView : DockPanel
         {
             foreach (var s in _state.Subscriptions.ToList())
             {
-                if (!s.Enabled) continue;
+                if (!_state.Subscriptions.Contains(s) || !s.Enabled) continue;
                 if (!manual && (DateTime.Now - s.LastChecked).TotalHours < _state.Settings.SubscriptionCheckHours) continue;
                 s.LastResult = "Checking…"; Rebuild();
                 try
                 {
                     var (info, fresh) = await FindNewAsync(s);
+                    if (!_state.Subscriptions.Contains(s) || !s.Enabled) continue;
                     foreach (var e in fresh) s.Seen.Add(e.Id);
                     if (fresh.Count > 0) _main.Queue(info, s.Options, fresh, s.Name);
                     s.LastResult = fresh.Count == 1 ? "1 new video added" : fresh.Count > 0 ? $"{fresh.Count} new videos added" : "Up to date";
                 }
-                catch (Exception ex) { s.LastResult = "Problem: " + ex.Message; }
-                s.LastChecked = DateTime.Now;
+                catch (Exception ex) { if (_state.Subscriptions.Contains(s)) s.LastResult = "Problem: " + ex.Message; }
+                if (_state.Subscriptions.Contains(s)) s.LastChecked = DateTime.Now;
                 Rebuild();
             }
         }

@@ -1,13 +1,21 @@
 ﻿using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 
 namespace ClipHarbor;
 
 public class SettingsDialog : Dialog
 {
+    public const int TabGeneral = 0;
+    public const int TabDownloading = 1;
+    public const int TabSubscriptions = 2;
+    public const int TabEngineAbout = 3;
+
     readonly AppSettings _s;
+    readonly string _initialLang;
     readonly ComboBox _theme = new() { Width = 160, ItemsSource = new[] { "System", "Light", "Dark" } };
     readonly ComboBox _language = new() { Width = 200, ItemsSource = Lang.Choices.Select(c => c.name).ToArray() };
     readonly NumericUpDown _parallel = new() { Minimum = 1, Maximum = 32, Width = 120, FormatString = "0", Increment = 1 };
@@ -25,10 +33,10 @@ public class SettingsDialog : Dialog
     readonly NumericUpDown _subHours = new() { Minimum = 0, Maximum = 168, Width = 120, FormatString = "0", Increment = 1 };
     readonly CheckBox _background = new() { Content = $"Keep running in the {(Platform.IsMac ? "menu bar" : "system tray")} when I close the window" };
     readonly CheckBox _login = new() { Content = "Start ClipHarbor when I sign in to this computer (hidden, in the " + (Platform.IsMac ? "menu bar)" : "tray)") };
-    readonly TextBlock _engineStatus = new() { TextWrapping = TextWrapping.Wrap, MaxWidth = 680 };
+    readonly TextBlock _engineStatus = new() { TextWrapping = TextWrapping.Wrap };
     readonly ProgressBar _engineBar = new() { Classes = { "thin" }, Minimum = 0, Maximum = 1, Width = 300, HorizontalAlignment = HorizontalAlignment.Left, IsVisible = false };
-    readonly TextBox _enginePath = new() { Width = 450, Watermark = "Found automatically" };
-    readonly TextBox _ffPath = new() { Width = 450, Watermark = "Found automatically" };
+    readonly TextBox _enginePath = new() { Watermark = "Found automatically" };
+    readonly TextBox _ffPath = new() { Watermark = "Found automatically" };
     readonly Button _install = Ui.Button("Install engine", null, "accent");
     readonly Button _update = Ui.Button("Update engine");
     readonly CheckBox _autoUpdate = new() { Content = "Check for new versions of ClipHarbor automatically" };
@@ -40,6 +48,8 @@ public class SettingsDialog : Dialog
     readonly Button _updateApp = Ui.Button("Update now", null, "accent");
     /// <summary>"Update now" was pressed: the settings are saved and the main window updates ClipHarbor.</summary>
     public bool UpdateRequested { get; private set; }
+    /// <summary>The language choice changed on Save; the main window offers a restart banner.</summary>
+    public bool LanguageChanged { get; private set; }
     readonly TextBlock _appStatus = new() { Classes = { "sub" }, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 440 };
 
     /// <summary>A newer ClipHarbor found with "Check now"; the main window offers it after Settings closes.</summary>
@@ -54,108 +64,154 @@ public class SettingsDialog : Dialog
         ? new[] { ("", "Don't use"), ("safari", "Safari"), ("chrome", "Chrome"), ("firefox", "Firefox"), ("edge", "Edge"), ("brave", "Brave"), ("opera", "Opera"), ("vivaldi", "Vivaldi"), ("chromium", "Chromium") }
         : new[] { ("", "Don't use"), ("firefox", "Firefox"), ("chrome", "Chrome"), ("chromium", "Chromium"), ("brave", "Brave"), ("edge", "Edge"), ("opera", "Opera"), ("vivaldi", "Vivaldi") };
     static readonly string[] Browsers = BrowserList.Select(b => b.key).ToArray();
-    const double C = 230;
+    const double C = 220;
 
-    public SettingsDialog(AppSettings s) : base("Settings")
+    public SettingsDialog(AppSettings s, int initialTab = TabGeneral) : base("Settings")
     {
         _s = s;
-        var root = new StackPanel { Margin = new Thickness(24, 10, 24, 20), Width = 700 };
-        void Section(string t) => root.Children.Add(new TextBlock { Text = t, Classes = { "title" }, Margin = new Thickness(0, 16, 0, 10) });
-        void Row(string label, Control c, string? hint = null)
+        _initialLang = s.Language ?? "";
+
+        StackPanel MakePage() => new() { Margin = new Thickness(16, 16, 16, 18) };
+        void Section(StackPanel page, string t, double topMargin = 0) => page.Children.Add(new TextBlock { Text = t, Classes = { "title" }, Margin = new Thickness(0, topMargin, 0, 10) });
+        void Row(StackPanel page, string label, Control c, string? hint = null)
         {
-            var g = new Grid { ColumnDefinitions = new ColumnDefinitions($"{C},Auto,*"), Margin = new Thickness(0, 0, 0, 10) };
+            var g = new Grid { ColumnDefinitions = new ColumnDefinitions(hint == null ? $"{C},*" : $"{C},Auto,*"), Margin = new Thickness(0, 0, 0, 10) };
             var l = Ui.Text(label);
             l.TextWrapping = TextWrapping.Wrap; l.Margin = new Thickness(0, 0, 8, 0); // translations can be longer than the English
+            if (hint == null && !double.IsNaN(c.Width)) c.HorizontalAlignment = HorizontalAlignment.Left;
             Grid.SetColumn(c, 1);
             g.Children.AddRange(new Control[] { l, c });
             if (hint != null) { var h = Ui.Text(hint, "sub"); h.TextWrapping = TextWrapping.Wrap; h.Margin = new Thickness(10, 0, 0, 0); Grid.SetColumn(h, 2); g.Children.Add(h); }
-            root.Children.Add(g);
+            page.Children.Add(g);
         }
-        void Check(CheckBox c) { c.Margin = new Thickness(C, 0, 0, 4); root.Children.Add(c); }
+        void Check(StackPanel page, CheckBox c) { c.Margin = new Thickness(C, 0, 0, 4); page.Children.Add(c); }
+        void PathRow(StackPanel page, string label, TextBox box, string pickerTitle)
+        {
+            var browse = Ui.Button("Browse…");
+            browse.FontWeight = FontWeight.Normal;
+            browse.Margin = new Thickness(10, 0, 0, 0);
+            browse.Click += async (_, _) => await BrowseFile(box, pickerTitle);
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            Grid.SetColumn(browse, 1);
+            row.Children.AddRange(new Control[] { box, browse });
+            Row(page, label, row);
+        }
 
-        Section("General");
+        // ---- General ----
+        var general = MakePage();
         _theme.SelectedItem = s.Theme;
         if (_theme.SelectedIndex < 0) _theme.SelectedIndex = 0;
         // Show the look straight away; Cancel (or closing) goes back to the saved one.
         _theme.SelectionChanged += (_, _) => App.ApplyTheme(_theme.SelectedItem?.ToString() ?? "System");
         Closed += (_, _) => App.ApplyTheme(_s.Theme);
-        Row("Look", _theme);
+        Row(general, "Look", _theme);
         _language.SelectedIndex = Math.Max(0, Array.FindIndex(Lang.Choices, c => c.code == (s.Language ?? "")));
-        Row("Language", _language, "after restarting ClipHarbor");
+        Row(general, "Language", _language, "after restarting ClipHarbor");
         _parallel.Value = Math.Clamp(s.MaxConcurrent, 1, 32);
-        Row("Downloads at the same time", _parallel, "no cap");
+        Row(general, "Downloads at the same time", _parallel, "no cap");
         _template.Text = s.FileNameTemplate;
-        Row("File names", _template);
+        Row(general, "File names", _template);
         // The codes stay left to right; in a right-to-left language they line up under the box's right edge.
-        root.Children.Add(Lang.LeftToRight(new TextBlock
+        general.Children.Add(Lang.LeftToRight(new TextBlock
         {
             Text = "Codes: %(title)s  %(uploader)s  %(upload_date)s  %(ext)s", Classes = { "sub", "small" }, Margin = new Thickness(C, -6, 0, 10),
             TextAlignment = Lang.IsRightToLeft ? TextAlignment.Right : TextAlignment.Left,
         }));
-        _skip.IsChecked = s.SkipExisting; Check(_skip);
-        _notify.IsChecked = s.NotifyWhenDone; Check(_notify);
+        _skip.IsChecked = s.SkipExisting; Check(general, _skip);
+        _notify.IsChecked = s.NotifyWhenDone; Check(general, _notify);
 
-        Section("Downloading");
+        // ---- Downloading ----
+        var downloading = MakePage();
         var (amount, kb) = ReadLimit(s.SpeedLimit);
         _limitUnit.SelectedIndex = kb ? 1 : 0;
         _limit.Increment = kb ? 100 : 1;
         _limit.Value = amount;
         _limitUnit.SelectionChanged += (_, _) => _limit.Increment = _limitUnit.SelectedIndex == 1 ? 100 : 1;
         var limitRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _limit, _limitUnit } };
-        Row("Speed limit", limitRow, "for each download · 0 = no limit");
+        Row(downloading, "Speed limit", limitRow, "for each download · 0 = no limit");
         _connections.Value = Math.Clamp(s.Connections, 1, 16);
         ToolTip.SetTip(_connections, "Many sites (Twitch, X, Reddit, Vimeo, livestreams) send a video in small pieces;\nthis many are downloaded at once. Normal YouTube videos come in one piece, so it changes little there.\nNot used while a speed limit is set.");
-        Row("Connections per download", _connections, "for sites that send video in pieces");
+        Row(downloading, "Connections per download", _connections, "for sites that send video in pieces");
         _proxy.Text = s.Proxy;
-        Row("Proxy", _proxy);
+        Row(downloading, "Proxy", _proxy);
         _cookies.Width = Platform.IsWindows ? 220 : 160;
         _cookies.ItemsSource = BrowserList.Select(b => b.name).ToList();
         _cookies.SelectedIndex = Math.Max(0, Array.IndexOf(Browsers, s.CookiesBrowser ?? ""));
-        Row("Use sign-in from browser", _cookies, "for private or age-restricted videos");
+        Row(downloading, "Use sign-in from browser", _cookies, "for private or age-restricted videos");
         _sponsor.SelectedIndex = Math.Max(0, Array.IndexOf(SponsorModes, s.SponsorBlock ?? ""));
         ToolTip.SetTip(_sponsor, "Uses SponsorBlock (sponsor.ajay.app), where viewers mark paid promotions, self-promotion\nand \"like and subscribe\" reminders in YouTube videos. Needs the converter (ffmpeg).\nNot used when downloading only part of a video.");
-        Row("SponsorBlock", _sponsor, "skip sponsors in YouTube videos");
-        _thumb.IsChecked = s.EmbedThumbnail; Check(_thumb);
-        _meta.IsChecked = s.EmbedMetadata; Check(_meta);
-        _hwEncode.IsChecked = s.HardwareEncoding; Check(_hwEncode);
+        Row(downloading, "SponsorBlock", _sponsor, "skip sponsors in YouTube videos");
+        _thumb.IsChecked = s.EmbedThumbnail; Check(downloading, _thumb);
+        _meta.IsChecked = s.EmbedMetadata; Check(downloading, _meta);
+        _hwEncode.IsChecked = s.HardwareEncoding; Check(downloading, _hwEncode);
         ToolTip.SetTip(_thumb, "Music players, file managers and phones show it as the file's picture.\nWorks for MP4, MKV, MP3, M4A, FLAC and OPUS.");
         ToolTip.SetTip(_meta, "Music and video players, and the file's Properties/Get Info, show these details.\nThe channel is saved as the artist.");
         ToolTip.SetTip(_hwEncode, "Uses NVENC, Quick Sync, AMD AMF or Apple VideoToolbox when fitting videos to a size limit.\nTurn off for slightly sharper two-pass CPU compression, or to keep your GPU free while gaming.");
 
-        Section("Subscriptions");
+        // ---- Subscriptions ----
+        var subs = MakePage();
         _subHours.Value = Math.Clamp(s.SubscriptionCheckHours, 0, 168);
-        Row("Check for new videos every", _subHours, "hours (0 = only when I ask)");
-        _background.IsChecked = s.RunInBackground; Check(_background);
-        _login.IsChecked = s.StartAtLogin; Check(_login);
-        root.Children.Add(new TextBlock { Text = "Checks only happen while ClipHarbor is running, so keep it in the tray to get new videos on time.", Classes = { "sub", "small" }, Margin = new Thickness(C, 0, 0, 4), TextWrapping = TextWrapping.Wrap, MaxWidth = 460, HorizontalAlignment = HorizontalAlignment.Left });
+        Row(subs, "Check for new videos every", _subHours, "hours (0 = only when I ask)");
+        _background.IsChecked = s.RunInBackground; Check(subs, _background);
+        _login.IsChecked = s.StartAtLogin; Check(subs, _login);
+        subs.Children.Add(new TextBlock { Text = "Checks only happen while ClipHarbor is running, so keep it in the tray to get new videos on time.", Classes = { "sub", "small" }, Margin = new Thickness(C, 0, 0, 4), TextWrapping = TextWrapping.Wrap, MaxWidth = 460, HorizontalAlignment = HorizontalAlignment.Left });
 
-        Section("Download engine");
-        root.Children.Add(_engineStatus);
+        // ---- Engine & About ----
+        var engineAbout = MakePage();
+        Section(engineAbout, "Download engine");
+        engineAbout.Children.Add(_engineStatus);
         _engineBar.Margin = new Thickness(0, 10, 0, 0);
-        root.Children.Add(_engineBar);
+        engineAbout.Children.Add(_engineBar);
         _autoEngine.IsChecked = s.UpdateEngineAutomatically;
         // The Flatpak comes with the engine and converter, so there's nothing to install; the engine still updates itself.
-        root.Children.Add(Platform.IsFlatpak
+        engineAbout.Children.Add(Platform.IsFlatpak
             ? new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 12, 0, 10), Children = { _update } }
             : new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 12, 0, 10), Children = { _install, _update } });
-        _autoEngine.Margin = new Thickness(0, 0, 0, 16);
+        _autoEngine.Margin = new Thickness(0, 0, 0, 14);
         ToolTip.SetTip(_autoEngine, "Video sites change often, and an old engine stops working on them.\nChecks when ClipHarbor starts and once a day, while nothing is downloading.");
-        root.Children.Add(_autoEngine);
-        _enginePath.Text = s.EnginePath; Row($"Engine file ({Platform.Exe("yt-dlp")})", _enginePath);
-        _ffPath.Text = s.FfmpegPath; Row($"Converter file ({Platform.Exe("ffmpeg")})", _ffPath);
+        engineAbout.Children.Add(_autoEngine);
+        _enginePath.Text = s.EnginePath; PathRow(engineAbout, $"Engine file ({Platform.Exe("yt-dlp")})", _enginePath, $"Choose {Platform.Exe("yt-dlp")}");
+        _ffPath.Text = s.FfmpegPath; PathRow(engineAbout, $"Converter file ({Platform.Exe("ffmpeg")})", _ffPath, $"Choose {Platform.Exe("ffmpeg")}");
         _install.Click += async (_, _) => await Install();
         _update.Click += async (_, _) => await UpdateEngine();
 
-        Section("About ClipHarbor");
+        var sep = new Border { Height = 1, Margin = new Thickness(0, 8, 0, 14) };
+        sep.Bind(Border.BackgroundProperty, sep.GetResourceObservable("Line"));
+        engineAbout.Children.Add(sep);
+
+        Section(engineAbout, "About ClipHarbor");
         _appStatus.Text = $"Version {Updater.CurrentText}";
         _autoUpdate.IsChecked = s.CheckAppUpdates;
         _autoInstall.IsChecked = s.InstallAppUpdates;
         if (Platform.IsFlatpak)
         {
             _appStatus.Text = $"Version {Updater.CurrentText}. Updates come through your software center.";
-            root.Children.Add(_appStatus);
+            engineAbout.Children.Add(_appStatus);
         }
-        else AddUpdateControls();
+        else AddUpdateControls(engineAbout);
+
+        TabItem Tab(string title, Control page) => new()
+        {
+            Header = Ui.Text(title),
+            Content = new ScrollViewer
+            {
+                Height = 475,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = page,
+            },
+        };
+        var tabs = new TabControl
+        {
+            Margin = new Thickness(12, 8, 12, 0),
+            Items =
+            {
+                Tab("General", general),
+                Tab("Downloading", downloading),
+                Tab("Subscriptions", subs),
+                Tab("Engine & About", engineAbout),
+            },
+            SelectedIndex = Math.Clamp(initialTab, TabGeneral, TabEngineAbout),
+        };
 
         var ok = Ui.Button("Save", null, "accent"); ok.MinWidth = 120; ok.HorizontalContentAlignment = HorizontalAlignment.Center;
         var cancel = Ui.Button("Cancel"); cancel.MinWidth = 100; cancel.HorizontalContentAlignment = HorizontalAlignment.Center;
@@ -163,26 +219,26 @@ public class SettingsDialog : Dialog
         cancel.Click += (_, _) => Close(false);
 
         var footer = new Border { Classes = { "bar" }, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(24, 12), Child = Buttons(cancel, ok) };
-        var dock = new DockPanel();
+        var dock = new DockPanel { Width = 740 };
         DockPanel.SetDock(footer, Dock.Bottom);
         dock.Children.Add(footer);
-        dock.Children.Add(new ScrollViewer { Content = root, MaxHeight = 640 });
+        dock.Children.Add(tabs);
         Content = dock;
 
         RefreshEngine();
         Closed += (_, _) => _cts?.Cancel();
 
-        void AddUpdateControls()
+        void AddUpdateControls(StackPanel page)
         {
             _updateApp.IsVisible = false;
             _updateApp.Click += (_, _) => { Save(); UpdateRequested = true; Close(true); };
-            root.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, Margin = new Thickness(0, 0, 0, 10), Children = { _checkApp, _updateApp, _appStatus } });
-            root.Children.Add(_autoUpdate);
+            page.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, Margin = new Thickness(0, 0, 0, 10), Children = { _checkApp, _updateApp, _appStatus } });
+            page.Children.Add(_autoUpdate);
             _autoInstall.IsEnabled = s.CheckAppUpdates;
             _autoInstall.Margin = new Thickness(28, 4, 0, 0);
             _autoUpdate.IsCheckedChanged += (_, _) => _autoInstall.IsEnabled = _autoUpdate.IsChecked == true;
             ToolTip.SetTip(_autoInstall, "New versions download in the background and start the next time ClipHarbor starts.\nWhile it's hidden in the tray with nothing to do, it restarts into the new version by itself.");
-            root.Children.Add(_autoInstall);
+            page.Children.Add(_autoInstall);
             _checkApp.Click += async (_, _) =>
             {
                 _checkApp.IsEnabled = false;
@@ -201,6 +257,27 @@ public class SettingsDialog : Dialog
                 _checkApp.IsVisible = FoundUpdate == null;
             };
         }
+    }
+
+    async Task BrowseFile(TextBox target, string title)
+    {
+        var start = await TryStartFolder(target.Text);
+        var opts = new FilePickerOpenOptions { Title = Lang.T(title), AllowMultiple = false, SuggestedStartLocation = start };
+        if (Platform.IsWindows)
+            opts.FileTypeFilter = new[] { new FilePickerFileType("Programs") { Patterns = new[] { "*.exe" } }, FilePickerFileTypes.All };
+        var picked = await StorageProvider.OpenFilePickerAsync(opts);
+        var path = picked.FirstOrDefault()?.TryGetLocalPath();
+        if (path != null) target.Text = path;
+    }
+
+    async Task<IStorageFolder?> TryStartFolder(string? path)
+    {
+        try
+        {
+            var dir = string.IsNullOrWhiteSpace(path) ? null : (Directory.Exists(path) ? path : Path.GetDirectoryName(path));
+            return string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) ? null : await StorageProvider.TryGetFolderFromPathAsync(dir);
+        }
+        catch { return null; }
     }
 
     async void RefreshEngine()
@@ -266,8 +343,13 @@ public class SettingsDialog : Dialog
 
     void Save()
     {
+        var newEngine = (_enginePath.Text ?? "").Trim();
+        var newFf = (_ffPath.Text ?? "").Trim();
+        bool pathsChanged = _s.EnginePath != newEngine || _s.FfmpegPath != newFf;
+
         _s.Theme = _theme.SelectedItem?.ToString() ?? "System";
         _s.Language = Lang.Choices[Math.Max(0, _language.SelectedIndex)].code;
+        LanguageChanged = !string.Equals(_s.Language ?? "", _initialLang, StringComparison.OrdinalIgnoreCase);
         _s.MaxConcurrent = (int)(_parallel.Value ?? 3);
         _s.Connections = (int)(_connections.Value ?? 4);
         _s.FileNameTemplate = string.IsNullOrWhiteSpace(_template.Text) ? "%(title)s.%(ext)s" : _template.Text.Trim();
@@ -288,7 +370,8 @@ public class SettingsDialog : Dialog
         _s.CheckAppUpdates = _autoUpdate.IsChecked == true;
         _s.UpdateEngineAutomatically = _autoEngine.IsChecked == true;
         _s.InstallAppUpdates = _autoInstall.IsChecked == true;
-        _s.EnginePath = (_enginePath.Text ?? "").Trim();
-        _s.FfmpegPath = (_ffPath.Text ?? "").Trim();
+        _s.EnginePath = newEngine;
+        _s.FfmpegPath = newFf;
+        if (pathsChanged) Engine.ForgetTools();
     }
 }

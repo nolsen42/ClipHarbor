@@ -44,7 +44,7 @@ public class OptionsDialog : Dialog
     readonly Button _ok;
     Control? _subPicker;
     readonly List<int> _qualityValues = new();
-    bool _useLangList, _noSubs;
+    bool _useLangList, _noSubs, _showSubfolder;
 
     /// <summary>The part of the video picked, in seconds; -1 = the whole video.</summary>
     public double ClipStart = -1, ClipEnd = -1;
@@ -156,10 +156,12 @@ public class OptionsDialog : Dialog
         _noSubs = info != null && !playlist && !_useLangList;
         if (_useLangList)
         {
-            foreach (var l in info!.SubtitleLangs) AddLang(l, l, Result.SubtitleLanguages.Contains(l));
-            foreach (var l in info.AutoSubtitleLangs.Where(l => !info.SubtitleLangs.Contains(l))) AddLang(l + " (auto)", l, false);
-            if (!_langBoxes.Any(c => c.IsChecked == true) && _langBoxes.Count > 0)
-                (_langBoxes.FirstOrDefault(c => ((string)c.Tag!).StartsWith("en")) ?? _langBoxes[0]).IsChecked = true;
+            var chosen = new HashSet<string>(
+                SelectSubtitleLangs(Result.SubtitleLanguages, info!.SubtitleLangs, info.AutoSubtitleLangs),
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var l in info.SubtitleLangs) AddLang(l, l, chosen.Contains(l));
+            foreach (var l in info.AutoSubtitleLangs.Where(l => !info.SubtitleLangs.Contains(l, StringComparer.OrdinalIgnoreCase)))
+                AddLang(l + " (auto)", l, chosen.Contains(l));
             _subPicker = new Border
             {
                 Classes = { "panel" }, CornerRadius = new CornerRadius(6), Margin = new Thickness(20, -6, 0, 0), Padding = new Thickness(10, 4), MaxHeight = 96,
@@ -202,9 +204,10 @@ public class OptionsDialog : Dialog
         folderRow.Children.AddRange(new Control[] { _folder, browse });
         root.Children.Add(Row("Save to", folderRow, bold: true));
 
-        if (playlist || info == null)
+        _showSubfolder = playlist || info == null;
+        _subfolder.IsChecked = Result.PlaylistSubfolder;
+        if (_showSubfolder)
         {
-            _subfolder.IsChecked = Result.PlaylistSubfolder;
             _subfolder.Margin = new Thickness(LabelW, -6, 0, 0);
             root.Children.Add(_subfolder);
         }
@@ -274,6 +277,40 @@ public class OptionsDialog : Dialog
         Grid.SetColumn(content, 1);
         g.Children.AddRange(new Control[] { t, content });
         return g;
+    }
+
+    /// <summary>Resolves each saved subtitle language independently against manual captions and auto-captions
+    /// (trying an exact match first, then a regional/base-language match), falling back to English or the first
+    /// track only when none of the saved languages match.</summary>
+    public static List<string> SelectSubtitleLangs(IEnumerable<string> saved, IEnumerable<string> manual, IEnumerable<string> auto)
+    {
+        var available = new List<string>();
+        foreach (var l in manual)
+            if (!available.Contains(l, StringComparer.OrdinalIgnoreCase)) available.Add(l);
+        foreach (var l in auto)
+            if (!available.Contains(l, StringComparer.OrdinalIgnoreCase)) available.Add(l);
+        if (available.Count == 0) return new();
+
+        static bool Matches(string want, string code, bool exactOnly)
+        {
+            if (string.Equals(want, code, StringComparison.OrdinalIgnoreCase)) return true;
+            if (exactOnly) return false;
+            var wb = want.Split('-', '_')[0];
+            var cb = code.Split('-', '_')[0];
+            return wb.Length > 0 && string.Equals(wb, cb, StringComparison.OrdinalIgnoreCase);
+        }
+
+        var picked = new List<string>();
+        foreach (var want in saved)
+        {
+            var match = available.FirstOrDefault(c => Matches(want, c, exactOnly: true))
+                ?? available.FirstOrDefault(c => Matches(want, c, exactOnly: false));
+            if (match != null && !picked.Contains(match, StringComparer.OrdinalIgnoreCase))
+                picked.Add(match);
+        }
+        if (picked.Count == 0)
+            picked.Add(available.FirstOrDefault(c => c.StartsWith("en", StringComparison.OrdinalIgnoreCase)) ?? available[0]);
+        return picked;
     }
 
     void AddLang(string text, string code, bool on)
@@ -506,21 +543,24 @@ public class OptionsDialog : Dialog
                 return;
             }
         }
-        if (!_noSubs) // when hidden, keep the saved subtitle choices for the next video
+        if (!_noSubs && _subs.IsEnabled) // when hidden or disabled (e.g. direct/audio/GIF), keep saved subtitle choices
         {
-            o.Subtitles = _subs.IsChecked == true && _subs.IsEnabled;
+            o.Subtitles = _subs.IsChecked == true;
             o.EmbedSubtitles = _embed.IsChecked == true;
-            var langs = _useLangList
-                ? _langBoxes.Where(c => c.IsChecked == true).Select(c => (string)c.Tag!).ToList()
-                : (_subText.Text ?? "").Split(new[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries).ToList();
-            if (langs.Count > 0) o.SubtitleLanguages = langs;
+            if (!_useLangList || o.Subtitles)
+            {
+                var langs = _useLangList
+                    ? _langBoxes.Where(c => c.IsChecked == true).Select(c => (string)c.Tag!).ToList()
+                    : (_subText.Text ?? "").Split(new[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries).ToList();
+                if (langs.Count > 0) o.SubtitleLanguages = langs;
+            }
         }
         var folder = (_folder.Text ?? "").Trim();
         if (folder.Length == 0) folder = AppState.DefaultFolder();
         try { Directory.CreateDirectory(folder); }
         catch { await Info(this, Title ?? "", "That folder can't be used. Please pick another one."); return; }
         o.Folder = folder;
-        o.PlaylistSubfolder = _subfolder.IsChecked == true;
+        if (_showSubfolder) o.PlaylistSubfolder = _subfolder.IsChecked == true;
 
         if (_defaultName.Length > 0)
         {

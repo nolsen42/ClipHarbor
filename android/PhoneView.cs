@@ -468,7 +468,16 @@ public class PhoneView : Grid
         {
             ("Delete", Icons.Trash, () =>
             {
-                try { File.Delete(it.FilePath); } catch { }
+                if (File.Exists(it.FilePath))
+                {
+                    try { File.Delete(it.FilePath); }
+                    catch (Exception ex)
+                    {
+                        Banner($"Couldn't delete \"{Path.GetFileName(it.FilePath)}\": {ex.Message}", true);
+                        return;
+                    }
+                }
+                Engine.CleanupRedownloadStage(it);
                 _state.Items.Remove(it);
                 Changed();
             }),
@@ -569,6 +578,7 @@ public class PhoneView : Grid
         if (a == RowAction.Remove)
         {
             if (_running.TryGetValue(it.Id, out var c)) c.Cancel();
+            Engine.CleanupRedownloadStage(it);
             _state.Items.Remove(it);
         }
         else if (a == RowAction.Primary)
@@ -604,7 +614,7 @@ public class PhoneView : Grid
         if (_dirty)
         {
             _dirty = false;
-            try { var text = _state.Snapshot(); _ = Task.Run(() => AppState.Write(text)); } catch { _dirty = true; }
+            try { var snap = _state.Snapshot(); _ = Task.Run(() => AppState.Write(snap)); } catch { _dirty = true; }
         }
     }
 
@@ -618,7 +628,7 @@ public class PhoneView : Grid
         _ = Task.Run(async () =>
         {
             string? error = null; bool canceled = false;
-            try { await Engine.RunDownloadAsync(it, cts.Token); }
+            try { await Engine.RunDownloadAsync(it, cts.Token, async p => await Dispatcher.UIThread.InvokeAsync(() => _state.IsOwnedByOther(it, p))); }
             catch (OperationCanceledException) { canceled = true; }
             catch (Exception ex) { if (cts.IsCancellationRequested) canceled = true; else error = ex.Message; }
             Dispatcher.UIThread.Post(() =>

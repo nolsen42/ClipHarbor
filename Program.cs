@@ -20,17 +20,27 @@ static class Program
             else if (args[i] == StartAtLogin.Flag) StartHidden = true;
             else if (args[i] == Updater.AfterUpdateFlag && i + 1 < args.Length && int.TryParse(args[++i], out var oldPid))
                 Updater.FinishUpdate(oldPid); // the old version is closing; wait for it, then tidy up
+            else if (args[i] == Updater.RestartFlag && i + 1 < args.Length && int.TryParse(args[++i], out var waitPid))
+                Updater.WaitForPrevious(waitPid); // wait for the old instance to exit before taking over
             else if (Engine.IsUrl(args[i]) || BrowserLink.IsLink(args[i])) Links.Add(args[i]);
         }
 
-        // Already running? Pass the links on (or ask it to show its window) and stop here.
+        // Already running (or another copy is starting up)? Claim the single-instance lock before loading state,
+        // or wait for the first copy's pipe, pass the links / show request on, and stop here.
         if (ScreenshotPath == null)
         {
             var message = StartHidden && Links.Count == 0 ? new List<string>() : new List<string>(Links) { SingleInstance.Show };
-            if (SingleInstance.TryHandOff(message)) return 0;
+            if (!SingleInstance.AcquireOrHandOff(message)) return 0;
         }
 
-        return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, ShutdownMode.OnExplicitShutdown);
+        try
+        {
+            return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, ShutdownMode.OnExplicitShutdown);
+        }
+        finally
+        {
+            SingleInstance.Release();
+        }
     }
 
     public static AppBuilder BuildAvaloniaApp() =>

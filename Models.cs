@@ -72,6 +72,19 @@ public class DownloadItem
     public long TotalBytes { get; set; }
     public long DoneBytes { get; set; }
     public bool Direct { get; set; }
+    /// <summary>HTTP validator (strong ETag or Last-Modified) for safely resuming direct downloads via If-Range.</summary>
+    public string ResumeValidator { get; set; } = "";
+    /// <summary>Explicit re-download requested ("Download again" / format change): fetch a fresh copy even when
+    /// "Skip existing" is on, keeping any existing file intact until the new transfer succeeds.</summary>
+    public bool ForceRedownload { get; set; }
+    /// <summary>Original file path that an explicit re-download may replace in place (retained across retries
+    /// so a failed commit never drifts into staging or overwrites a different download's file).</summary>
+    public string RedownloadTarget { get; set; } = "";
+    /// <summary>Staged video stem when the main video already committed to <see cref="RedownloadTarget"/> but
+    /// a sidecar file (e.g. subtitle) failed to move, so retrying finishes moving the remaining staged files.</summary>
+    public string PendingStageStem { get; set; } = "";
+    /// <summary>Whether remaining staged sidecar files may overwrite existing targets on retry.</summary>
+    public bool PendingStageOverwrite { get; set; }
     /// <summary>Set when converting a file already on this computer (no download).</summary>
     public string SourceFile { get; set; } = "";
     /// <summary>The site only allowed this download with the browser sign-in.</summary>
@@ -104,6 +117,8 @@ public class Subscription
     public bool Enabled { get; set; } = true;
     /// <summary>A playlist whose whole list is in <see cref="Seen"/> (older versions only kept its first 50).</summary>
     public bool WholeListSeen { get; set; }
+    /// <summary>A playlist whose uncapped list is in <see cref="Seen"/> (older versions capped at 2,000).</summary>
+    public bool UncappedListSeen { get; set; }
 }
 
 public class AppSettings
@@ -191,20 +206,33 @@ public class AppState
     }
 
     static readonly object WriteLock = new();
+    static long _nextSeq;
+    static long _writtenSeq;
+
+    /// <summary>A serialized copy of the state paired with a monotonic sequence number so older background
+    /// writes can never overwrite newer ones.</summary>
+    public readonly record struct StateSnapshot(long Seq, string Text);
 
     /// <summary>The state as text. Call on the UI thread, where the lists are changed, so it's never caught mid-change.</summary>
-    public string Snapshot() => JsonSerializer.Serialize(this, Json);
+    public StateSnapshot Snapshot()
+    {
+        var text = JsonSerializer.Serialize(this, Json);
+        return new StateSnapshot(Interlocked.Increment(ref _nextSeq), text);
+    }
 
-    /// <summary>Writes a snapshot to disk safely (whole file or nothing). Fine to call from a background thread.</summary>
-    public static void Write(string text)
+    /// <summary>Writes a snapshot to disk safely (whole file or nothing), skipping snapshots older than the
+    /// last one already written. Fine to call from a background thread.</summary>
+    public static void Write(StateSnapshot snap)
     {
         try
         {
             lock (WriteLock)
             {
+                if (snap.Seq <= _writtenSeq) return;
                 var tmp = FilePath + ".tmp";
-                File.WriteAllText(tmp, text);
+                File.WriteAllText(tmp, snap.Text);
                 File.Move(tmp, FilePath, true);
+                _writtenSeq = snap.Seq;
             }
         }
         catch { /* never crash on save */ }
@@ -235,18 +263,23 @@ public class AppState
         return f.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
+    /// <summary>Whether another finished download (with a different URL) already owns <paramref name="path"/>.</summary>
+    public bool IsOwnedByOther(DownloadItem it, string path) =>
+        Settings.SkipExisting && it.SourceFile.Length == 0 && !string.IsNullOrEmpty(path)
+        && Items.Any(o => o != it && o.Status == ItemStatus.Done && o.Url != it.Url && string.Equals(o.FilePath, path, PathCase));
+
     /// <summary>A finished download ended up with a file that belongs to a different link in the list: two
     /// videos with the same title, so the engine skipped this one as "already downloaded". Gives it a free
     /// name ("Title (2)") and queues it again. Returns whether it did.</summary>
     public bool TakeFreeNameIfShared(DownloadItem it)
     {
         // (With "skip files that already exist" off, the engine replaces files instead; nothing to fix up then.)
-        if (!Settings.SkipExisting || it.SourceFile.Length > 0 || string.IsNullOrEmpty(it.FilePath)) return false;
-        if (!Items.Any(o => o != it && o.Status == ItemStatus.Done && o.Url != it.Url && string.Equals(o.FilePath, it.FilePath, PathCase))) return false;
+        if (!IsOwnedByOther(it, it.FilePath)) return false;
         var dir = Path.GetDirectoryName(it.FilePath) ?? "";
         var name = it.FileName.Length > 0 ? it.FileName : Path.GetFileNameWithoutExtension(it.FilePath);
         it.FileName = Engine.FreeName(dir, name);
         it.FilePath = "";
+        it.ResumeValidator = "";
         it.Progress = 0; it.DoneBytes = 0; it.TotalBytes = 0;
         it.Status = ItemStatus.Queued;
         return true;
@@ -275,18 +308,18 @@ public static class Fmt
 
     public static string Duration(double s)
     {
-        if (s <= 0) return "";
+        if (!double.IsFinite(s) || s <= 0) return "";
         var t = TimeSpan.FromSeconds(Math.Round(s));
         return t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes}:{t.Seconds:00}";
     }
 
     /// <summary>A point in a video: like Duration, but 0 shows as 0:00.</summary>
-    public static string Time(double s) => s < 0.5 ? "0:00" : Duration(s);
+    public static string Time(double s) => !double.IsFinite(s) || s < 0.5 ? "0:00" : Duration(s);
 
     /// <summary>A short clip length, e.g. "45s", "1m 30s", "1h 02m 03s".</summary>
     public static string ClipLength(double s)
     {
-        if (s <= 0) return "";
+        if (!double.IsFinite(s) || s <= 0) return "";
         var t = TimeSpan.FromSeconds(Math.Round(s));
         if (t.TotalHours >= 1) return $"{(int)t.TotalHours}h {t.Minutes:00}m {t.Seconds:00}s";
         if (t.TotalMinutes >= 1) return t.Seconds == 0 ? $"{t.Minutes}m" : $"{t.Minutes}m {t.Seconds:00}s";

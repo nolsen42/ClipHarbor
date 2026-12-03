@@ -44,12 +44,21 @@ public static class Lang
     /// <summary>The language in use ("en" when nothing else applies).</summary>
     public static string Current { get; private set; } = "en";
 
-    /// <summary>Picks the language: the one chosen in Settings, else the computer's, if ClipHarbor has it.</summary>
-    public static void Load(string? chosen)
+    /// <summary>The language code ClipHarbor would load for <paramref name="chosen"/>.</summary>
+    public static string Resolve(string? chosen)
     {
         var code = string.IsNullOrEmpty(chosen) ? CultureInfo.CurrentUICulture.TwoLetterISOLanguageName : chosen;
         // CLIPHARBOR_LANG lets testers see a language without changing settings.
         if (Environment.GetEnvironmentVariable("CLIPHARBOR_LANG") is { Length: > 0 } test) code = test;
+        if (code == "en") return "en";
+        using var s = typeof(Lang).Assembly.GetManifestResourceStream($"ClipHarbor.lang.{code}.json");
+        return s != null ? code : "en";
+    }
+
+    /// <summary>Picks the language: the one chosen in Settings, else the computer's, if ClipHarbor has it.</summary>
+    public static void Load(string? chosen)
+    {
+        var code = Resolve(chosen);
         Current = "en";
         _exact = new(); _patterns = new(); lock (_lock) _cache.Clear();
         if (code == "en") return;

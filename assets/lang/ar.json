@@ -303,6 +303,7 @@
   "channel": "القناة",
   "Following · {0} existing videos skipped": "تتم المتابعة · تم تخطي الفيديوهات الموجودة: {0}",
   "Also download the newest {0} videos now?": "تنزيل أحدث الفيديوهات أيضًا الآن ({0})؟",
+  "Also download the first {0} videos now?": "تنزيل أول {0} فيديوهات أيضًا الآن؟",
   "Choices for {0}": "خيارات {0}",
   "1 new video added": "أُضيف فيديو جديد",
   "{0} new videos added": "فيديوهات جديدة مضافة: {0}",

@@ -303,6 +303,7 @@
   "channel": "canal",
   "Following · {0} existing videos skipped": "Siguiendo · se omitieron {0} videos existentes",
   "Also download the newest {0} videos now?": "¿Descargar también ahora los {0} videos más recientes?",
+  "Also download the first {0} videos now?": "¿Descargar también ahora los primeros {0} videos?",
   "Choices for {0}": "Opciones de {0}",
   "1 new video added": "1 video nuevo añadido",
   "{0} new videos added": "{0} videos nuevos añadidos",
