@@ -16,6 +16,15 @@ on:
         options: ["no", "patch", "minor", "major", "flatpak"]
         default: "no"
 
+# Cancel older in-progress push/PR builds on the same branch so macOS runners don't pile up;
+# never cancel a release build.
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release != 'no'))
+        && format('release-{0}', github.run_id)
+        || format('build-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
 jobs:
   # Works out the version once for every job.
   plan:
@@ -81,8 +90,8 @@ jobs:
           - { os: windows-latest, rid: win-x64,     name: windows-x64 }
           - { os: ubuntu-latest,  rid: linux-x64,   name: linux-x64 }
           - { os: ubuntu-latest,  rid: linux-arm64, name: linux-arm64 }
-          - { os: macos-latest,   rid: osx-arm64,   name: macos-apple-silicon }
-          - { os: macos-latest,   rid: osx-x64,     name: macos-intel }
+          # One macOS runner builds both Apple Silicon and Intel to avoid queuing two scarce macOS VMs.
+          - { os: macos-latest,   rid: osx-arm64,   name: macos }
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -151,23 +160,33 @@ jobs:
           chmod +x dist/ClipHarbor-${{ matrix.name }}.AppImage
           ls -la dist
 
-      - name: Package for macOS (.app)
+      - name: Package for macOS (.app, Apple Silicon + Intel)
         if: runner.os == 'macOS'
         run: |
-          APP=ClipHarbor.app
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" dist icon.iconset
-          cp publish/ClipHarbor "$APP/Contents/MacOS/"
-          chmod +x "$APP/Contents/MacOS/ClipHarbor"
-          cp packaging/macos/Info.plist "$APP/Contents/"
-          plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
-          plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
+          dotnet publish -c Release -r osx-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:Version="$VERSION" -p:UpdateRepo="$GITHUB_REPOSITORY" -o publish-x64 --nologo
+          mkdir -p dist icon.iconset
           for s in 16 32 128 256 512; do
             sips -z $s $s assets/ClipHarbor.png --out icon.iconset/icon_${s}x${s}.png >/dev/null
             sips -z $((s*2)) $((s*2)) assets/ClipHarbor.png --out icon.iconset/icon_${s}x${s}@2x.png >/dev/null
           done
-          iconutil -c icns icon.iconset -o "$APP/Contents/Resources/ClipHarbor.icns"
-          codesign --force --deep -s - "$APP"
-          ditto -c -k --keepParent "$APP" dist/ClipHarbor-${{ matrix.name }}.zip
+          iconutil -c icns icon.iconset -o ClipHarbor.icns
+          pack() {
+            APP=ClipHarbor.app
+            rm -rf "$APP"
+            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+            cp "$1" "$APP/Contents/MacOS/ClipHarbor"
+            chmod +x "$APP/Contents/MacOS/ClipHarbor"
+            cp packaging/macos/Info.plist "$APP/Contents/"
+            plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
+            plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
+            cp ClipHarbor.icns "$APP/Contents/Resources/"
+            codesign --force --deep -s - "$APP"
+            ditto -c -k --keepParent "$APP" "dist/$2"
+          }
+          # Pack Apple Silicon last so ClipHarbor.app is native for the screenshot check below.
+          pack publish-x64/ClipHarbor ClipHarbor-macos-intel.zip
+          pack publish/ClipHarbor     ClipHarbor-macos-apple-silicon.zip
+          ls -la dist
 
       # Screenshot check: start the app, draw a picture of the window, and make sure it worked.
       - name: Screenshot check (Windows)
