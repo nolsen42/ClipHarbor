@@ -162,7 +162,17 @@ public class SubscriptionsView : DockPanel
                 s.LastResult = "Checking…"; Rebuild();
                 try
                 {
-                    var info = await Engine.AnalyzeAsync(s.Url, CancellationToken.None, 30);
+                    // The newest 30 usually reach back to videos seen before. If every one is new (a busy channel,
+                    // or the computer was off for a while), read further back so none is missed.
+                    LinkInfo info;
+                    int limit = 30;
+                    while (true)
+                    {
+                        info = await Engine.AnalyzeAsync(s.Url, CancellationToken.None, limit);
+                        bool reachedSeen = info.Entries.Any(e => s.Seen.Contains(e.Id));
+                        if (reachedSeen || s.Seen.Count == 0 || info.Entries.Count < limit || limit >= 1000) break;
+                        limit = limit < 200 ? 200 : 1000;
+                    }
                     var fresh = info.Entries.Where(e => !s.Seen.Contains(e.Id)).ToList();
                     foreach (var e in fresh) s.Seen.Add(e.Id);
                     if (fresh.Count > 0) _main.Queue(info, s.Options, fresh, s.Name);

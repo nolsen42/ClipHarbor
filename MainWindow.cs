@@ -560,7 +560,7 @@ public class MainWindow : Window
         // A part of a video gets its own name, so it never replaces (or is skipped as) the whole video.
         bool clip = clipStart >= 0 && clipEnd > clipStart;
         if (clip && fileName.Length == 0)
-            fileName = Engine.SafeName($"{(info.Title.Length > 0 ? info.Title : "clip")} ({Engine.TimeForName(clipStart)}-{Engine.TimeForName(clipEnd)})");
+            fileName = Engine.ClipFileName(info.Title, clipStart, clipEnd);
         if (info.IsPlaylist)
         {
             var name = playlistName ?? (info.Title.Length > 0 ? info.Title : "Playlist");

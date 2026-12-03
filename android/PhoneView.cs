@@ -212,8 +212,10 @@ public class PhoneView : Grid
         var o = _state.Settings.LastOptions.Clone();
         // A playlist isn't offered as GIFs (the choice is hidden), so the usual GIF choice falls back to video.
         if (info.IsPlaylist && o.Kind == MediaKind.Animation) o.Kind = MediaKind.Video;
-        var video = new RadioButton { Content = "Video", GroupName = "kind", IsChecked = o.Kind == MediaKind.Video };
-        var audio = new RadioButton { Content = "Audio", GroupName = "kind", IsChecked = o.Kind == MediaKind.Audio };
+        // A direct file link is saved as it is (as on the desktop), so it isn't offered as audio.
+        if (info.IsDirectFile && o.Kind == MediaKind.Audio) o.Kind = MediaKind.Video;
+        var video = new RadioButton { Content = info.IsDirectFile ? "Keep as is" : "Video", GroupName = "kind", IsChecked = o.Kind == MediaKind.Video };
+        var audio = new RadioButton { Content = "Audio", GroupName = "kind", IsChecked = o.Kind == MediaKind.Audio, IsVisible = !info.IsDirectFile };
         var gif = new RadioButton { Content = "GIF", GroupName = "kind", IsChecked = o.Kind == MediaKind.Animation, IsVisible = !info.IsPlaylist };
         var quality = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         var heights = new List<int> { 0 };
@@ -351,7 +353,7 @@ public class PhoneView : Grid
                 Url = info.Url, Title = info.Title, Uploader = info.Uploader, ThumbnailUrl = info.Thumbnail,
                 DurationSeconds = part ? clipEnd - clipStart : info.Duration, ClipStart = part ? clipStart : -1, ClipEnd = part ? clipEnd : -1,
                 // A part gets its own name, so it never replaces (or is skipped as) the whole video.
-                FileName = part ? Engine.SafeName($"{info.Title} ({Engine.TimeForName(clipStart)}-{Engine.TimeForName(clipEnd)})") : "",
+                FileName = part ? Engine.ClipFileName(info.Title, clipStart, clipEnd) : "",
                 Options = o.Clone(), Direct = info.IsDirectFile, TotalBytes = info.DirectSize,
             });
         Changed();

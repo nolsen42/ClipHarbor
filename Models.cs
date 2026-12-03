@@ -214,12 +214,12 @@ public class AppState
     static StringComparison PathCase => Platform.IsLinux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
     /// <summary>Whether a queued item has to wait before it starts: its last run is still stopping (after a quick
-    /// pause and resume), or another link with the same title is downloading into the same folder right now
-    /// (both would write the same file at once).</summary>
+    /// pause and resume), or the same link, or another link with the same title, is downloading into the same
+    /// folder right now (both would write the same files, partial ones included, at once).</summary>
     public bool MustWait<T>(DownloadItem it, IReadOnlyDictionary<string, T> running) =>
-        running.ContainsKey(it.Id) || Items.Any(o => o != it && o.Status == ItemStatus.Downloading && o.Url != it.Url
-            && string.Equals(o.Title, it.Title, StringComparison.OrdinalIgnoreCase) && o.Playlist == it.Playlist
-            && string.Equals(o.Options.Folder, it.Options.Folder, PathCase));
+        running.ContainsKey(it.Id) || Items.Any(o => o != it && o.Status == ItemStatus.Downloading
+            && string.Equals(o.Options.Folder, it.Options.Folder, PathCase)
+            && (o.Url == it.Url || (string.Equals(o.Title, it.Title, StringComparison.OrdinalIgnoreCase) && o.Playlist == it.Playlist)));
 
     /// <summary>A finished download ended up with a file that belongs to a different link in the list: two
     /// videos with the same title, so the engine skipped this one as "already downloaded". Gives it a free

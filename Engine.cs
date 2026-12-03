@@ -515,7 +515,12 @@ public static class Engine
         a.Add("-P"); a.Add(folder);
         a.Add("-o");
         if (it.FileName.Length > 0) a.Add(SafeName(it.FileName).Replace("%", "%%") + ".%(ext)s"); // a name typed for this download
-        else a.Add(string.IsNullOrWhiteSpace(s.FileNameTemplate) ? "%(title)s.%(ext)s" : s.FileNameTemplate);
+        else
+        {
+            a.Add(string.IsNullOrWhiteSpace(s.FileNameTemplate) ? "%(title)s.%(ext)s" : s.FileNameTemplate);
+            // A long title in 日本語 or 中文 would go over the 255-byte limit for names outside Windows.
+            if (!Platform.IsWindows) { a.Add("--trim-filenames"); a.Add(YtDlpNameChars.ToString(CultureInfo.InvariantCulture)); }
+        }
         if (!string.IsNullOrWhiteSpace(s.SpeedLimit)) { a.Add("-r"); a.Add(s.SpeedLimit.Trim()); }
         // Several pieces at once on sites that send video in pieces (HLS/DASH: Twitch, X, Reddit, Vimeo, livestreams).
         // Not with a speed limit: yt-dlp applies the limit to each piece, so the total would go over it.
@@ -545,12 +550,18 @@ public static class Engine
             {
                 var sort = o.MaxHeight > 0 ? $"res:{o.MaxHeight}" : "res";
                 if (o.Format == "mp4") sort += ",vcodec:h264,ext:mp4:m4a";
+                else if (o.Format == "webm") sort += ",vcodec:vp9,acodec:opus,ext:webm:webm";
                 a.AddRange(new[] { "-f", $"bv*{h}+ba/b{h}/bv*+ba/b", "-S", sort, "--merge-output-format", o.Format });
-                if (o.Format == "mp4") { a.Add("--remux-video"); a.Add("mp4"); }
+                // --merge-output-format only applies when two streams are joined; a site's single ready-made
+                // file keeps its own type. MP4 and MKV can take it as it is (MKV holds anything); WebM only
+                // holds VP8/VP9/AV1 with Opus/Vorbis, so a file in another type is converted (yt-dlp leaves
+                // one that's already WebM alone).
+                if (o.Format is "mp4" or "mkv") { a.Add("--remux-video"); a.Add(o.Format); }
+                else if (o.Format == "webm") { a.Add("--recode-video"); a.Add("webm"); }
             }
             else
             {
-                a.AddRange(new[] { "-f", o.Format == "mp4" ? $"b{h}[ext=mp4]/b{h}/b" : $"b{h}/b" });
+                a.AddRange(new[] { "-f", o.Format is "mp4" or "webm" ? $"b{h}[ext={o.Format}]/b{h}/b" : $"b{h}/b" });
             }
         }
 
@@ -586,11 +597,25 @@ public static class Engine
 
     static string Secs(double s) => s.ToString("0.###", CultureInfo.InvariantCulture);
 
-    /// <summary>A time for a file name, without colons (not allowed on Windows): 1m05s, 1h02m03s.</summary>
+    /// <summary>A time for a file name, without colons (not allowed on Windows): 1m05s, 1h02m03s, and 1m05.25s
+    /// when it isn't a whole second (as precise as what yt-dlp is given, so different parts get different names).</summary>
     public static string TimeForName(double s)
     {
-        var t = TimeSpan.FromSeconds(Math.Max(0, Math.Round(s)));
-        return t.TotalHours >= 1 ? $"{(int)t.TotalHours}h{t.Minutes:00}m{t.Seconds:00}s" : $"{t.Minutes}m{t.Seconds:00}s";
+        s = Math.Round(Math.Max(0, s), 3);
+        var whole = Math.Floor(s);
+        var frac = Math.Round(s - whole, 3);
+        var t = TimeSpan.FromSeconds(whole);
+        var secs = t.Seconds.ToString("00", CultureInfo.InvariantCulture) + (frac > 0 ? frac.ToString(".###", CultureInfo.InvariantCulture) : "");
+        return t.TotalHours >= 1 ? $"{(int)t.TotalHours}h{t.Minutes:00}m{secs}s" : $"{t.Minutes}m{secs}s";
+    }
+
+    /// <summary>The file name for part of a video: "Title (1m05s-2m10s)". A long title is shortened so the
+    /// times always fit (otherwise two parts of one video could end up with the same name).</summary>
+    public static string ClipFileName(string title, double start, double end)
+    {
+        var suffix = $" ({TimeForName(start)}-{TimeForName(end)})";
+        var name = SafeName(title.Length > 0 ? title : "clip");
+        return Fit(name, NameLimit - suffix.Length, NameBytes - suffix.Length).TrimEnd(' ', '.') + suffix;
     }
 
     /// <summary>Reads a time typed as 90, 1:30, 1:02:03 or 1:30.5. Returns -1 when it can't be read.</summary>
@@ -614,14 +639,34 @@ public static class Engine
     {
         var bad = BadNameChars;
         var r = new string(s.Select(c => bad.Contains(c) ? '_' : c).ToArray()).Trim().TrimEnd(' ', '.');
-        if (r.Length > 120) r = Cut(r, 120).TrimEnd(' ', '.');
+        var fit = Fit(r, NameLimit, NameBytes);
+        if (fit.Length < r.Length) r = fit.TrimEnd(' ', '.');
         return r.Length == 0 ? "download" : r;
     }
 
-    /// <summary>The first <paramref name="n"/> characters, one fewer if that would split an emoji (or other
+    /// <summary>Longest name ClipHarbor makes, before the file type.</summary>
+    const int NameLimit = 120;
+    /// <summary>Linux, Android and macOS allow 255 bytes per name, and characters like 日本 take 3 bytes each;
+    /// this leaves room for the file type and yt-dlp's temporary endings (".f137.webm.part"). Windows counts
+    /// characters instead.</summary>
+    static int NameBytes => Platform.IsWindows ? int.MaxValue : 180;
+    /// <summary>The same limit for names yt-dlp makes from the title itself (--trim-filenames counts characters).</summary>
+    const int YtDlpNameChars = 75;
+
+    /// <summary>The longest start of <paramref name="s"/> within both limits, never splitting an emoji (or other
     /// two-part character) in half: half of one can't be passed on to yt-dlp.</summary>
-    static string Cut(string s, int n) =>
-        s.Length <= n ? s : s[..(char.IsHighSurrogate(s[n - 1]) ? n - 1 : n)];
+    static string Fit(string s, int maxChars, int maxBytes)
+    {
+        int i = 0, bytes = 0;
+        while (i < s.Length)
+        {
+            int len = char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]) ? 2 : 1;
+            int b = Encoding.UTF8.GetByteCount(s.AsSpan(i, len));
+            if (i + len > maxChars || bytes + b > maxBytes) break;
+            i += len; bytes += b;
+        }
+        return s[..i];
+    }
 
     /// <summary>Runs one download; reports progress through the item fields. Returns when finished.</summary>
     public static async Task RunDownloadAsync(DownloadItem it, CancellationToken ct)
@@ -641,7 +686,7 @@ public static class Engine
         {
             if (!File.Exists(it.SourceFile)) throw new InvalidOperationException("The video file isn't there anymore: " + it.SourceFile);
             if (animation) await MakeAnimationAsync(it, it.SourceFile, keepSource: true, ct);
-            else if (shrink) await ShrinkAsync(it, it.SourceFile, keepSource: true, ct);
+            else if (shrink) await ShrinkAsync(it, it.SourceFile, keepSource: true, ct, fromMenu: true);
             return;
         }
 
@@ -654,8 +699,11 @@ public static class Engine
         {
             if (string.IsNullOrEmpty(it.FilePath) || !File.Exists(it.FilePath))
                 throw new InvalidOperationException("The video downloaded, but its file couldn't be found to convert.");
-            if (animation) await MakeAnimationAsync(it, it.FilePath, it.Options.KeepVideo, ct);
-            else await ShrinkAsync(it, it.FilePath, keepSource: false, ct);
+            // A video that was already there (skipped as "already downloaded") isn't this download's to delete:
+            // it may be one downloaded earlier on its own, or another row's file.
+            bool reused = it.AlreadyThere.Length > 0;
+            if (animation) await MakeAnimationAsync(it, it.FilePath, it.Options.KeepVideo || reused, ct);
+            else await ShrinkAsync(it, it.FilePath, keepSource: reused, ct);
         }
     }
 
@@ -663,7 +711,8 @@ public static class Engine
 
     /// <summary>Re-encodes a video (H.264 + AAC in MP4, two passes) so it fits in Options.TargetSizeMB.
     /// The picture gets smaller when the size leaves little room per second. A file that already fits is kept as it is.</summary>
-    public static async Task ShrinkAsync(DownloadItem it, string source, bool keepSource, CancellationToken ct)
+    /// <param name="fromMenu">A copy asked for from the menu: a video that already fits is reported, not kept as it is.</param>
+    public static async Task ShrinkAsync(DownloadItem it, string source, bool keepSource, CancellationToken ct, bool fromMenu = false)
     {
         if (Runner != null) await Runner.Ready.WaitAsync(ct); // phone: ffmpeg's libraries may still be unpacking
         var ff = Ffmpeg ?? throw new InvalidOperationException("Making a video smaller needs the converter (ffmpeg). Open Settings → Download engine to add it.");
@@ -673,7 +722,7 @@ public static class Engine
         if (size <= limit)
         {
             // Already small enough. From the menu, say so instead of making a copy.
-            if (keepSource) throw new InvalidOperationException($"This video is already under {it.Options.TargetSizeMB} MB ({Fmt.Bytes(size)}).");
+            if (fromMenu) throw new InvalidOperationException($"This video is already under {it.Options.TargetSizeMB} MB ({Fmt.Bytes(size)}).");
             it.FilePath = source; it.TotalBytes = size;
             return;
         }
@@ -802,6 +851,7 @@ public static class Engine
             var folder = string.IsNullOrWhiteSpace(it.Options.Folder) ? AppState.DefaultFolder() : it.Options.Folder;
             if (it.Options.PlaylistSubfolder && !string.IsNullOrWhiteSpace(it.Playlist)) folder = Path.Combine(folder, SafeName(it.Playlist));
             var stem = it.FileName.Length > 0 ? SafeName(it.FileName) : YtDlpName(it.Title);
+            if (it.FileName.Length == 0 && !Platform.IsWindows) stem = Fit(stem, YtDlpNameChars, int.MaxValue); // as --trim-filenames does
             // Android doesn't list other apps' files in a folder, but tells whether a named one is there.
             if (stem.Length > 0)
                 foreach (var ext in GuessExts.Prepend(it.Options.Format).Distinct())
@@ -831,9 +881,10 @@ public static class Engine
     public static string FreeName(string dir, string name)
     {
         var stem = SafeName(name);
-        if (stem.Length > 110)
+        var fit = Fit(stem, NameLimit - 10, NameBytes - 10);
+        if (fit.Length < stem.Length)
         {
-            stem = Cut(stem, 110).TrimEnd(' ', '.');
+            stem = fit.TrimEnd(' ', '.');
             if (stem.Length == 0) stem = "download";
         }
         for (int n = 2; ; n++)
@@ -1019,6 +1070,7 @@ public static class Engine
 
     static async Task DirectDownloadAsync(DownloadItem it, CancellationToken ct)
     {
+        it.AlreadyThere = "";
         var folder = string.IsNullOrWhiteSpace(it.Options.Folder) ? AppState.DefaultFolder() : it.Options.Folder;
         Directory.CreateDirectory(folder);
         var name = SafeName(string.IsNullOrWhiteSpace(it.Title) ? "download" : it.Title);
@@ -1032,6 +1084,7 @@ public static class Engine
         {
             // Already downloaded earlier: use that file instead of fetching it again.
             it.FilePath = target;
+            it.AlreadyThere = target;
             it.TotalBytes = new FileInfo(target).Length;
             return;
         }
