@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 
@@ -46,16 +47,54 @@ public static class Engine
 
     static HttpClient CreateHttp()
     {
-        var h = new HttpClient(new HttpClientHandler { AllowAutoRedirect = true }) { Timeout = TimeSpan.FromMinutes(30) };
+        var handler = new HttpClientHandler { AllowAutoRedirect = true, Proxy = new SettingsProxy(), UseProxy = true };
+        var h = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(30) };
         h.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ClipHarbor/1.0");
         return h;
+    }
+
+    /// <summary>The proxy from Settings, read on every request so a change applies right away; the system's
+    /// proxy when none is set. yt-dlp gets the same one through --proxy.</summary>
+    sealed class SettingsProxy : IWebProxy
+    {
+        static readonly IWebProxy SystemProxy = HttpClient.DefaultProxy;
+
+        /// <summary>The proxy Settings asks for: yt-dlp's "http://user:pass@host:port" or "socks5://host:port" form,
+        /// or a bare "host:port", which means http.</summary>
+        static Uri? Configured()
+        {
+            var s = Settings.Proxy?.Trim();
+            if (string.IsNullOrEmpty(s)) return null;
+            if (!s.Contains("://")) s = "http://" + s;
+            return Uri.TryCreate(s, UriKind.Absolute, out var u) ? u : null;
+        }
+
+        static Uri WithoutUser(Uri u) => new UriBuilder(u) { UserName = "", Password = "" }.Uri;
+
+        public Uri? GetProxy(Uri destination) =>
+            Configured() is { } u ? WithoutUser(u) : SystemProxy.GetProxy(destination);
+
+        public bool IsBypassed(Uri host) => Configured() == null && SystemProxy.IsBypassed(host);
+
+        public ICredentials? Credentials
+        {
+            get
+            {
+                if (Configured() is not { } u) return SystemProxy.Credentials;
+                if (u.UserInfo.Length == 0) return null;
+                var parts = u.UserInfo.Split(':', 2);
+                return new NetworkCredential(Uri.UnescapeDataString(parts[0]), parts.Length > 1 ? Uri.UnescapeDataString(parts[1]) : "");
+            }
+            set { }
+        }
     }
 
     public static string ToolsDir => Platform.ToolsDir;
 
     static string? FindTool(string name, string configured)
     {
-        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured)) return configured;
+        // A bare name like "ffmpeg.exe" is found in the current folder; yt-dlp needs its full folder.
+        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured)) return Path.GetFullPath(configured);
         var exe = Platform.Exe(name);
         foreach (var dir in new[] { ToolsDir, AppContext.BaseDirectory })
         {
@@ -181,12 +220,13 @@ public static class Engine
     {
         if (Runner != null) return await Runner.RunAsync(args.ToList(), null, ct);
         var exe = YtDlp ?? throw new InvalidOperationException("The download engine isn't installed yet.");
+        ct.ThrowIfCancellationRequested();
         using var p = Process.Start(Psi(exe, args))!;
         using var reg = ct.Register(() => { try { p.Kill(true); } catch { } });
-        var o = p.StandardOutput.ReadToEndAsync();
-        var e = p.StandardError.ReadToEndAsync();
-        await p.WaitForExitAsync();
-        ct.ThrowIfCancellationRequested();
+        // The token also goes to the reads, so a leftover program still holding the output can't keep a cancel waiting.
+        var o = p.StandardOutput.ReadToEndAsync(ct);
+        var e = p.StandardError.ReadToEndAsync(ct);
+        await p.WaitForExitAsync(ct);
         return (p.ExitCode, await o, await e);
     }
 
@@ -224,19 +264,21 @@ public static class Engine
         bool chromeFamily = browser is "" or "chrome" or "edge" or "brave" or "opera" or "vivaldi" or "chromium";
         string tip = Platform.IsWindows && chromeFamily ? " On Windows, Firefox works best: Chrome and Edge lock their sign-ins away from other programs." : "";
 
-        if ((err.Contains("Could not copy") && err.Contains("cookie database")) || err.Contains("Failed to decrypt") || (err.Contains("could not find") && err.Contains("cookies database")))
+        bool Has(string s) => err.Contains(s, StringComparison.OrdinalIgnoreCase);
+
+        if ((Has("Could not copy") && Has("cookie database")) || Has("Failed to decrypt") || (Has("could not find") && Has("cookies database")))
             return ($"This link needs you to be signed in, but ClipHarbor couldn't read your sign-in from {BrowserName(browser)}. Close {BrowserName(browser)} completely and try again, or choose another browser in Settings.{tip}", SignInProblem.BrowserUnreadable);
 
         var site = SiteName(err);
         bool x = site == "X";
-        bool xWantsSignIn = x && (err.Contains("No video could be found") || err.Contains("NSFW") || err.Contains("age-restricted") || err.Contains("log in") || err.Contains("login"));
-        // yt-dlp's own hints that signing in is the fix, on any site (Reddit, Instagram, YouTube, ...).
+        bool xWantsSignIn = x && (Has("No video could be found") || Has("NSFW") || Has("age-restricted") || Has("log in") || Has("login"));
+        // yt-dlp's own hints that signing in is the fix, on any site (Reddit, Instagram, YouTube, ...). Case is ignored.
         string[] signInWords =
         {
-            "--cookies-from-browser", "--cookies", "authentication is required", "requires authentication", "login required", "Login required",
-            "log in to", "Log in to", "logged-in", "Sign in to confirm", "age-restricted", "Private video", "members-only", "This content isn't available to everyone",
+            "--cookies-from-browser", "--cookies", "authentication is required", "requires authentication", "login required",
+            "log in to", "logged-in", "Sign in to confirm", "age-restricted", "Private video", "members-only", "This content isn't available to everyone",
         };
-        bool siteWantsSignIn = signInWords.Any(err.Contains);
+        bool siteWantsSignIn = signInWords.Any(Has);
         if (!xWantsSignIn && !siteWantsSignIn) return null;
 
         string where = site.Length > 0 ? site : "the site";
