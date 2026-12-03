@@ -38,15 +38,22 @@ public class OptionsDialog : Dialog
     readonly TextBox _folder = new();
     readonly CheckBox _subfolder = new() { Content = "Put playlist videos in their own folder", IsChecked = true };
     readonly ListBox _entries = new() { Height = 170, SelectionMode = SelectionMode.Multiple, Classes = { "compact" }, Background = Avalonia.Media.Brushes.Transparent };
+    readonly TextBlock _playlistCount = Ui.Text("", "sub", "small");
+    readonly TextBox _playlistFilter = new() { Watermark = "Filter videos…" };
+    List<PlaylistEntry> _shownEntries = new();
+    readonly Button _ok;
+    Control? _subPicker;
     readonly List<int> _qualityValues = new();
     bool _useLangList, _noSubs;
 
     /// <summary>The part of the video picked, in seconds; -1 = the whole video.</summary>
     public double ClipStart = -1, ClipEnd = -1;
     readonly CheckBox _clip = new() { Content = "Only part of it, from", VerticalAlignment = VerticalAlignment.Center };
-    readonly TextBox _clipFrom = new() { Width = 86, Watermark = "0:00" };
-    readonly TextBox _clipTo = new() { Width = 86 };
+    readonly TextBox _clipFrom = new() { Width = 80, Watermark = "0:00" };
+    readonly TextBox _clipTo = new() { Width = 80 };
+    readonly TextBlock _clipLen = new() { Classes = { "sub", "small" }, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     readonly ComboBox _size = new() { Width = 220 };
+    readonly TextBlock _sizeNote = new() { Classes = { "sub", "small" }, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(LabelW, -8, 0, 0), IsVisible = false };
     Control? _sizeRow;
 
     static readonly string[] VideoFormats = { "mp4", "mkv", "webm" };
@@ -74,17 +81,22 @@ public class OptionsDialog : Dialog
             var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { all, none } };
             DockPanel.SetDock(links, Dock.Right);
             head.Children.Add(links);
-            head.Children.Add(Ui.Text($"Videos in this playlist ({info!.Entries.Count})", "bold"));
+            head.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Text("Videos in this playlist", "bold"), _playlistCount } });
             _entries.ItemTemplate = new FuncDataTemplate<PlaylistEntry?>((e, _) =>
             {
                 // The list asks for an empty row while it recycles rows during scrolling.
                 if (e == null) return new CheckBox();
                 var cb = new CheckBox { Content = EntryText(e), IsChecked = e.Selected };
-                cb.IsCheckedChanged += (_, _) => e.Selected = cb.IsChecked == true;
+                cb.IsCheckedChanged += (_, _) => { e.Selected = cb.IsChecked == true; UpdatePlaylistCounts(); };
                 return cb;
             }, supportsRecycling: false);
-            _entries.ItemsSource = info.Entries;
-            root.Children.Add(new StackPanel { Spacing = 6, Children = { head, new Border { Classes = { "panel" }, Child = _entries, ClipToBounds = true, CornerRadius = new CornerRadius(6) } } });
+            _shownEntries = info!.Entries.ToList();
+            _entries.ItemsSource = _shownEntries;
+            _playlistFilter.TextChanged += (_, _) => ApplyPlaylistFilter();
+            var box = new StackPanel { Spacing = 6, Children = { head } };
+            if (info.Entries.Count > 5) box.Children.Add(_playlistFilter);
+            box.Children.Add(new Border { Classes = { "panel" }, Child = _entries, ClipToBounds = true, CornerRadius = new CornerRadius(6) });
+            root.Children.Add(box);
         }
 
         var kind = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 18, Children = { _video, _audio, _anim } };
@@ -107,18 +119,27 @@ public class OptionsDialog : Dialog
         ToolTip.SetTip(_size, "The video is made smaller after it downloads so it fits, for example to send on Discord.\nShort videos stay sharp; long ones get a smaller picture.");
         _sizeRow = Row("Size limit", _size);
         root.Children.Add(_sizeRow);
+        root.Children.Add(_sizeNote);
 
         // Part of the video: a single video whose length is known.
         if (info != null && !playlist && !info.IsDirectFile && info.Duration > 0)
         {
             _clipTo.Text = Fmt.Time(info.Duration);
             _clipFrom.Text = "0:00";
-            var clipRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _clip, _clipFrom, Ui.Text("to", "sub"), _clipTo } };
+            var toLabel = Ui.Text("to", "sub");
+            _clipFrom.Margin = new Thickness(8, 0, 0, 0);
+            toLabel.Margin = new Thickness(8, 0, 0, 0);
+            _clipTo.Margin = new Thickness(8, 0, 0, 0);
+            _clipLen.Margin = new Thickness(10, 0, 0, 0);
+            var clipRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,*") };
+            Grid.SetColumn(_clipFrom, 1); Grid.SetColumn(toLabel, 2); Grid.SetColumn(_clipTo, 3); Grid.SetColumn(_clipLen, 4);
+            clipRow.Children.AddRange(new Control[] { _clip, _clipFrom, toLabel, _clipTo, _clipLen });
             foreach (var c in clipRow.Children) c.VerticalAlignment = VerticalAlignment.Center;
             ToolTip.SetTip(_clip, "Downloads just that stretch, which is much quicker for a moment from a long video.\nType times like 90, 1:30 or 1:02:03.");
             // Changing a time turns the option on.
-            _clipFrom.TextChanged += (_, _) => { if (_clipFrom.IsFocused) _clip.IsChecked = true; };
-            _clipTo.TextChanged += (_, _) => { if (_clipTo.IsFocused) _clip.IsChecked = true; };
+            _clipFrom.TextChanged += (_, _) => { if (_clipFrom.IsFocused) _clip.IsChecked = true; UpdateClipPreview(); };
+            _clipTo.TextChanged += (_, _) => { if (_clipTo.IsFocused) _clip.IsChecked = true; UpdateClipPreview(); };
+            _clip.IsCheckedChanged += (_, _) => UpdateClipPreview();
             root.Children.Add(Row("Part", clipRow));
             if (!Engine.HasFfmpeg)
             {
@@ -139,17 +160,19 @@ public class OptionsDialog : Dialog
             foreach (var l in info.AutoSubtitleLangs.Where(l => !info.SubtitleLangs.Contains(l))) AddLang(l + " (auto)", l, false);
             if (!_langBoxes.Any(c => c.IsChecked == true) && _langBoxes.Count > 0)
                 (_langBoxes.FirstOrDefault(c => ((string)c.Tag!).StartsWith("en")) ?? _langBoxes[0]).IsChecked = true;
-            _subsArea.Children.Add(new Border
+            _subPicker = new Border
             {
                 Classes = { "panel" }, CornerRadius = new CornerRadius(6), Margin = new Thickness(20, -6, 0, 0), Padding = new Thickness(10, 4), MaxHeight = 96,
                 Child = new ScrollViewer { Content = _subLangs },
-            });
+            };
+            _subsArea.Children.Add(_subPicker);
         }
         else
         {
             _subText.Text = string.Join(", ", Result.SubtitleLanguages);
             var hint = Ui.Text(info == null || playlist ? "Used whenever the video has them" : "No subtitles were listed for this video", "sub");
-            _subsArea.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(20, -6, 0, 0), Children = { _subText, hint } });
+            _subPicker = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(20, -6, 0, 0), Children = { _subText, hint } };
+            _subsArea.Children.Add(_subPicker);
         }
 
         // A single link can be given its own file name.
@@ -186,14 +209,14 @@ public class OptionsDialog : Dialog
             root.Children.Add(_subfolder);
         }
 
-        var ok = Ui.Button(info == null ? "Save" : "Download", info == null ? Icons.Check : Icons.Download, "accent");
+        _ok = Ui.Button(info == null ? "Save" : "Download", info == null ? Icons.Check : Icons.Download, "accent");
         var cancel = Ui.Button("Cancel");
-        ok.MinWidth = 140; cancel.MinWidth = 100;
-        ok.HorizontalContentAlignment = cancel.HorizontalContentAlignment = HorizontalAlignment.Center;
-        ok.Click += (_, _) => Accept();
+        _ok.MinWidth = 140; cancel.MinWidth = 100;
+        _ok.HorizontalContentAlignment = cancel.HorizontalContentAlignment = HorizontalAlignment.Center;
+        _ok.Click += (_, _) => Accept();
         cancel.Click += (_, _) => Close(false);
         var bottom = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-        var btns = Buttons(cancel, ok);
+        var btns = Buttons(cancel, _ok);
         DockPanel.SetDock(btns, Dock.Right);
         bottom.Children.Add(btns);
         if (!Engine.HasFfmpeg && info?.IsDirectFile != true)
@@ -215,16 +238,25 @@ public class OptionsDialog : Dialog
         _subs.IsCheckedChanged += (_, _) => SubsChanged();
         // (Not FillQuality: the qualities don't depend on the format, and refilling would undo a quality just picked.)
         _format.SelectionChanged += (_, _) => ShowExt();
+        _size.SelectionChanged += (_, _) => UpdateSizeNote();
+        _quality.SelectionChanged += (_, _) => UpdateSizeNote();
         if (Result.Kind == MediaKind.Audio && info?.IsDirectFile != true) _audio.IsChecked = true;
         if (Result.Kind == MediaKind.Animation) _anim.IsChecked = true;
         _subs.IsChecked = Result.Subtitles;
         _embed.IsChecked = Result.EmbedSubtitles;
         KindChanged();
         SubsChanged();
+        UpdatePlaylistCounts();
+        UpdateClipPreview();
+        UpdateSizeNote();
 
         KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Enter && FocusManager?.GetFocusedElement() is not (ListBoxItem or CheckBox or ComboBox)) { Accept(); e.Handled = true; }
+            if (e.Key == Key.Enter && _ok.IsEnabled && FocusManager?.GetFocusedElement() is not (ListBoxItem or CheckBox or ComboBox) && FocusManager?.GetFocusedElement() != _playlistFilter)
+            {
+                Accept();
+                e.Handled = true;
+            }
         };
     }
 
@@ -253,9 +285,88 @@ public class OptionsDialog : Dialog
 
     void SetAll(bool on)
     {
-        foreach (var e in _info!.Entries) e.Selected = on;
+        foreach (var e in _shownEntries) e.Selected = on;
         _entries.ItemsSource = null;
-        _entries.ItemsSource = _info.Entries;
+        _entries.ItemsSource = _shownEntries;
+        UpdatePlaylistCounts();
+    }
+
+    void ApplyPlaylistFilter()
+    {
+        if (_info?.IsPlaylist != true) return;
+        var q = (_playlistFilter.Text ?? "").Trim();
+        _shownEntries = q.Length == 0
+            ? _info.Entries.ToList()
+            : _info.Entries.Where(e => e.Title.Contains(q, StringComparison.OrdinalIgnoreCase) || e.Uploader.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        _entries.ItemsSource = _shownEntries;
+        UpdatePlaylistCounts();
+    }
+
+    void UpdatePlaylistCounts()
+    {
+        if (_info?.IsPlaylist != true) return;
+        int sel = _info.Entries.Count(e => e.Selected), total = _info.Entries.Count;
+        bool filtered = !string.IsNullOrWhiteSpace(_playlistFilter.Text);
+        _playlistCount.Text = filtered
+            ? Lang.T("{0} of {1} selected · {2} shown", sel, total, _shownEntries.Count)
+            : Lang.T("{0} of {1} selected", sel, total);
+        _ok.Content = Ui.Content(sel == 1 ? "Download 1 video" : $"Download {sel} videos", Icons.Download);
+        _ok.IsEnabled = sel > 0;
+    }
+
+    double EffectiveClipDuration()
+    {
+        if (_info == null || _info.IsPlaylist || _info.IsDirectFile || _info.Duration <= 0 || _clip.IsChecked != true || !_clip.IsEnabled) return 0;
+        double s = Engine.ParseTime(_clipFrom.Text), e = Engine.ParseTime(_clipTo.Text);
+        if (s < 0 || e < 0 || e > _info.Duration + 1) return 0;
+        double len = Math.Min(e, _info.Duration) - s;
+        return len >= 0.5 ? len : 0;
+    }
+
+    void UpdateClipPreview()
+    {
+        if (_info == null || _info.IsPlaylist || _info.IsDirectFile || _info.Duration <= 0) return;
+        if (_clip.IsChecked != true || !_clip.IsEnabled)
+        {
+            _clipLen.Text = "";
+            _clipLen.Classes.Set("bad", false);
+            _clipLen.Classes.Set("sub", true);
+            ToolTip.SetTip(_clipLen, null);
+            UpdateSizeNote();
+            return;
+        }
+        double s = Engine.ParseTime(_clipFrom.Text), e = Engine.ParseTime(_clipTo.Text);
+        string? err = null;
+        if (s < 0 || e < 0) err = "Invalid time";
+        else if (e > _info.Duration + 1) err = $"Max {Fmt.Time(_info.Duration)}";
+        else if (Math.Min(e, _info.Duration) - s < 0.5) err = "End must be after start";
+        if (err != null)
+        {
+            _clipLen.Text = err;
+            _clipLen.Classes.Set("bad", true);
+            _clipLen.Classes.Set("sub", false);
+            ToolTip.SetTip(_clipLen, err);
+        }
+        else
+        {
+            _clipLen.Text = Fmt.ClipLength(Math.Min(e, _info.Duration) - s);
+            _clipLen.Classes.Set("bad", false);
+            _clipLen.Classes.Set("sub", true);
+            ToolTip.SetTip(_clipLen, null);
+        }
+        UpdateSizeNote();
+    }
+
+    void UpdateSizeNote()
+    {
+        bool show = _sizeRow?.IsVisible == true;
+        int mb = show ? DownloadOptions.SizeLimits[Math.Max(0, _size.SelectedIndex)].mb : 0;
+        int pickedH = _video.IsChecked == true && _quality.SelectedIndex >= 0 && _quality.SelectedIndex < _qualityValues.Count ? _qualityValues[_quality.SelectedIndex] : 0;
+        var (note, warn) = Engine.SizeLimitNote(mb, _info, pickedH, EffectiveClipDuration());
+        _sizeNote.Text = note;
+        _sizeNote.Classes.Set("warn", warn);
+        _sizeNote.Classes.Set("sub", !warn);
+        _sizeNote.IsVisible = show && note.Length > 0;
     }
 
     static Control Header(LinkInfo? i, string heading)
@@ -317,12 +428,15 @@ public class OptionsDialog : Dialog
         SubsChanged();
         FillQuality();
         ShowExt();
+        UpdateSizeNote();
     }
 
     void SubsChanged()
     {
         bool on = _subs.IsChecked == true && _subs.IsEnabled;
         _embed.IsEnabled = on && Engine.HasFfmpeg;
+        _embed.IsVisible = on;
+        if (_subPicker != null) _subPicker.IsVisible = on;
         _subLangs.IsEnabled = on;
         _subText.IsEnabled = on;
     }

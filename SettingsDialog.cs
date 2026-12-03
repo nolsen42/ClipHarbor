@@ -21,6 +21,7 @@ public class SettingsDialog : Dialog
     readonly ComboBox _cookies = new() { Width = 160 };
     readonly CheckBox _thumb = new() { Content = "Use the video's thumbnail as the file's cover picture" };
     readonly CheckBox _meta = new() { Content = "Save the title, channel and upload date inside the file" };
+    readonly CheckBox _hwEncode = new() { Content = "Use GPU to shrink videos faster" };
     readonly NumericUpDown _subHours = new() { Minimum = 0, Maximum = 168, Width = 120, FormatString = "0", Increment = 1 };
     readonly CheckBox _background = new() { Content = $"Keep running in the {(Platform.IsMac ? "menu bar" : "system tray")} when I close the window" };
     readonly CheckBox _login = new() { Content = "Start ClipHarbor when I sign in to this computer (hidden, in the " + (Platform.IsMac ? "menu bar)" : "tray)") };
@@ -116,8 +117,10 @@ public class SettingsDialog : Dialog
         Row("SponsorBlock", _sponsor, "skip sponsors in YouTube videos");
         _thumb.IsChecked = s.EmbedThumbnail; Check(_thumb);
         _meta.IsChecked = s.EmbedMetadata; Check(_meta);
+        _hwEncode.IsChecked = s.HardwareEncoding; Check(_hwEncode);
         ToolTip.SetTip(_thumb, "Music players, file managers and phones show it as the file's picture.\nWorks for MP4, MKV, MP3, M4A, FLAC and OPUS.");
         ToolTip.SetTip(_meta, "Music and video players, and the file's Properties/Get Info, show these details.\nThe channel is saved as the artist.");
+        ToolTip.SetTip(_hwEncode, "Uses NVENC, Quick Sync, AMD AMF or Apple VideoToolbox when fitting videos to a size limit.\nTurn off for slightly sharper two-pass CPU compression, or to keep your GPU free while gaming.");
 
         Section("Subscriptions");
         _subHours.Value = Math.Clamp(s.SubscriptionCheckHours, 0, 168);
@@ -277,6 +280,7 @@ public class SettingsDialog : Dialog
         _s.SponsorBlock = SponsorModes[Math.Max(0, _sponsor.SelectedIndex)];
         _s.EmbedThumbnail = _thumb.IsChecked == true;
         _s.EmbedMetadata = _meta.IsChecked == true;
+        _s.HardwareEncoding = _hwEncode.IsChecked == true;
         _s.SubscriptionCheckHours = (int)(_subHours.Value ?? 0);
         _s.RunInBackground = _background.IsChecked == true;
         _s.StartAtLogin = _login.IsChecked == true;

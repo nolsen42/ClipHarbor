@@ -144,6 +144,8 @@ public class AppSettings
     public bool UpdateEngineAutomatically { get; set; } = true;
     /// <summary>SponsorBlock on YouTube: "" off, "mark" as chapters, "remove" cut out.</summary>
     public string SponsorBlock { get; set; } = "";
+    /// <summary>Use GPU hardware encoding (NVENC / Quick Sync / AMF / VideoToolbox) when shrinking videos to a size limit.</summary>
+    public bool HardwareEncoding { get; set; } = true;
 }
 
 public class AppState
@@ -280,4 +282,14 @@ public static class Fmt
 
     /// <summary>A point in a video: like Duration, but 0 shows as 0:00.</summary>
     public static string Time(double s) => s < 0.5 ? "0:00" : Duration(s);
+
+    /// <summary>A short clip length, e.g. "45s", "1m 30s", "1h 02m 03s".</summary>
+    public static string ClipLength(double s)
+    {
+        if (s <= 0) return "";
+        var t = TimeSpan.FromSeconds(Math.Round(s));
+        if (t.TotalHours >= 1) return $"{(int)t.TotalHours}h {t.Minutes:00}m {t.Seconds:00}s";
+        if (t.TotalMinutes >= 1) return t.Seconds == 0 ? $"{t.Minutes}m" : $"{t.Minutes}m {t.Seconds:00}s";
+        return $"{Math.Max(1, (int)Math.Round(s))}s";
+    }
 }

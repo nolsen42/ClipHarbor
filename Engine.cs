@@ -129,7 +129,7 @@ public static class Engine
         }
     }
 
-    public static void ForgetTools() { lock (ToolLock) _toolsFound = DateTime.MinValue; }
+    public static void ForgetTools() { lock (ToolLock) { _toolsFound = DateTime.MinValue; _hwProbedPath = null; _hwEncoder = null; } }
 
     public static string? YtDlp { get { if (Runner != null) return null; FindTools(); return _ytDlp; } }
     public static string? Ffmpeg { get { if (Runner != null) return Runner.FfmpegPath; FindTools(); return _ffmpeg; } }
@@ -548,10 +548,11 @@ public static class Engine
         }
         else
         {
-            string h = o.MaxHeight > 0 ? $"[height<={o.MaxHeight}]" : "";
+            int maxH = o.TargetSizeMB > 0 && ff ? ShrinkDownloadHeight(o.TargetSizeMB, it.DurationSeconds, o.MaxHeight) : o.MaxHeight;
+            string h = maxH > 0 ? $"[height<={maxH}]" : "";
             if (ff)
             {
-                var sort = o.MaxHeight > 0 ? $"res:{o.MaxHeight}" : "res";
+                var sort = maxH > 0 ? $"res:{maxH}" : "res";
                 if (o.Format == "mp4") sort += ",vcodec:h264,ext:mp4:m4a";
                 else if (o.Format == "webm") sort += ",vcodec:vp9,acodec:opus,ext:webm:webm";
                 // Joining copies the streams as they are, and WebM can't hold H.264/AAC: those are joined into MKV
@@ -732,6 +733,89 @@ public static class Engine
 
     // ---------- fit to a size ----------
 
+    /// <summary>Maximum output height that stays sharp for a given H.264 video bitrate.</summary>
+    static int ShrinkHeightForBitrate(int videoKbps) =>
+        videoKbps >= 12000 ? 2160
+        : videoKbps >= 7000 ? 1440
+        : videoKbps >= 3500 ? 1080
+        : videoKbps >= 1200 ? 720
+        : videoKbps >= 600 ? 480
+        : videoKbps >= 300 ? 360
+        : 240;
+
+    /// <summary>Predicts what <see cref="ShrinkAsync"/> will do for a given length and size limit:
+    /// 0 means too long to fit (&lt; 60 kbps video), otherwise the max output height (240..2160).</summary>
+    public static int ShrinkOutputHeight(int targetSizeMb, double durationSeconds)
+    {
+        if (targetSizeMb <= 0 || durationSeconds <= 0) return 2160;
+        double totalKbps = (long)targetSizeMb * 1_000_000 * 8 * 0.96 / 1000 / durationSeconds;
+        int audioKbps = totalKbps > 1000 ? 128 : totalKbps > 400 ? 96 : totalKbps > 160 ? 64 : 32;
+        int videoKbps = (int)(totalKbps - audioKbps);
+        return videoKbps < 60 ? 0 : ShrinkHeightForBitrate(videoKbps);
+    }
+
+    /// <summary>Caps the downloaded video height when a size limit leaves too little room for 4K/1080p, so
+    /// ClipHarbor doesn't pull a huge 4K stream only to crush it down to 480p/360p — while staying uncapped
+    /// whenever the budget (&gt;= 4 Mbps) can plausibly keep native or re-encoded 4K/1440p.</summary>
+    public static int ShrinkDownloadHeight(int targetSizeMb, double durationSeconds, int chosenMaxHeight)
+    {
+        if (targetSizeMb <= 0) return chosenMaxHeight;
+        int cap;
+        if (durationSeconds <= 0)
+            cap = targetSizeMb < 100 ? 1080 : 0;
+        else
+        {
+            double totalKbps = (long)targetSizeMb * 1_000_000 * 8 * 0.96 / 1000 / durationSeconds;
+            cap = totalKbps >= 4_000 ? 0 : totalKbps >= 1_200 ? 1080 : totalKbps >= 600 ? 720 : 480;
+        }
+        if (cap == 0) return chosenMaxHeight;
+        return chosenMaxHeight > 0 ? Math.Min(chosenMaxHeight, cap) : cap;
+    }
+
+    /// <summary>Short note shown under the Size limit dropdown explaining what will happen to the download.</summary>
+    public static (string text, bool warn) SizeLimitNote(int targetSizeMb, LinkInfo? info, int pickedHeight, double effectiveDuration)
+    {
+        if (targetSizeMb <= 0) return ("", false);
+        double dur = effectiveDuration > 0 ? effectiveDuration : (info is { IsPlaylist: false, Duration: > 0 } ? info.Duration : 0);
+        if (dur <= 0)
+            return targetSizeMb < 100
+                ? ($"Downloads at up to 1080p and fits files over {targetSizeMb} MB into MP4.", false)
+                : ($"Files over {targetSizeMb} MB are re-encoded to MP4; smaller files stay as downloaded.", false);
+
+        int maxH = ShrinkOutputHeight(targetSizeMb, dur);
+        if (maxH == 0)
+            return ($"Too long to fit in {targetSizeMb} MB — pick a bigger size or only part of it.", true);
+
+        long estBytes = 0;
+        int actualHeight = pickedHeight;
+        if (info is { IsPlaylist: false } && info.SizeByHeight.Count > 0)
+        {
+            var match = pickedHeight > 0
+                ? info.SizeByHeight.Where(kv => kv.Key <= pickedHeight).OrderByDescending(kv => kv.Key).FirstOrDefault()
+                : info.SizeByHeight.OrderByDescending(kv => kv.Key).FirstOrDefault();
+            if (match.Value > 0)
+            {
+                actualHeight = match.Key;
+                double ratio = info.Duration > 0 ? Math.Clamp(dur / info.Duration, 0, 1) : 1;
+                estBytes = (long)((match.Value + info.AudioSize) * ratio);
+            }
+        }
+        else if (pickedHeight == 0 && info is { Heights.Count: > 0 })
+        {
+            actualHeight = info.Heights.Max();
+        }
+
+        int capH = ShrinkDownloadHeight(targetSizeMb, dur, pickedHeight);
+        int outH = actualHeight > 0 ? Math.Min(maxH, actualHeight) : maxH;
+        var outLabel = DownloadOptions.QualityLabel(outH);
+        long limit = (long)targetSizeMb * 1_000_000;
+        if (capH > 0 && actualHeight > capH)
+            return ($"Will download at up to {DownloadOptions.QualityLabel(capH)} to save data, then fit under {targetSizeMb} MB MP4 (up to {outLabel}).", false);
+        if (estBytes > limit)
+            return ($"Will re-encode to MP4 (up to {outLabel}) to fit under {targetSizeMb} MB.", false);
+        return ($"Files over {targetSizeMb} MB are re-encoded to MP4 (up to {outLabel}); smaller files stay as downloaded.", false);
+    }
+
     /// <summary>Re-encodes a video (H.264 + AAC in MP4, two passes) so it fits in Options.TargetSizeMB.
     /// The picture gets smaller when the size leaves little room per second. A file that already fits is kept as it is.</summary>
     /// <param name="fromMenu">A copy asked for from the menu: a video that already fits is reported, not kept as it is.</param>
@@ -763,36 +847,87 @@ public static class Engine
         var tmp = Path.Combine(dir, baseName + ".shrinking.mp4");
         var passLog = Path.Combine(Path.GetTempPath(), "clipharbor-" + it.Id);
 
-        // Leave about 4% for the MP4 container; try once more with less if the first result is still too big.
-        double budget = 0.96;
+        if (ComputeShrinkBitrates(limit, duration, hasAudio, 0.96).videoKbps < 60)
+            throw new InvalidOperationException($"This video is too long to look OK in {it.Options.TargetSizeMB} MB. Try downloading only part of it, or a bigger size.");
+
+        var hw = Settings.HardwareEncoding ? await DetectHwEncoderAsync(ff, ct) : null;
         try
         {
-            for (int attempt = 0; attempt < 2; attempt++)
+            bool fitted = false;
+            if (hw != null)
             {
-                double totalKbps = limit * 8 * budget / 1000 / duration;
-                int audioKbps = !hasAudio ? 0 : totalKbps > 1000 ? 128 : totalKbps > 400 ? 96 : totalKbps > 160 ? 64 : 32;
-                int videoKbps = (int)(totalKbps - audioKbps);
-                if (videoKbps < 60)
-                    throw new InvalidOperationException($"This video is too long to look OK in {it.Options.TargetSizeMB} MB. Try downloading only part of it, or a bigger size.");
-                // Fewer pixels when there's little room per second keeps it sharp instead of blocky.
-                int maxH = videoKbps >= 3500 ? 1080 : videoKbps >= 1200 ? 720 : videoKbps >= 600 ? 480 : videoKbps >= 300 ? 360 : 240;
-                if (height > 0) maxH = Math.Min(maxH, height);
-                var vf = $"scale=-2:'min({maxH},ih)'";
-                // 0:V is the video itself, not an embedded cover picture.
-                var common = new List<string> { "-hide_banner", "-nostdin", "-y", "-i", source, "-map", "0:V:0", "-vf", vf, "-c:v", "libx264", "-preset", "medium",
-                    "-b:v", videoKbps + "k", "-maxrate", (int)(videoKbps * 1.4) + "k", "-bufsize", videoKbps * 2 + "k", "-passlogfile", passLog, "-progress", "pipe:1", "-nostats" };
+                // Single-pass GPU VBR: much faster than two-pass CPU. Start with a slightly tighter margin (93%)
+                // so single-pass rate control lands under the limit on the first try. If the GPU rejects this
+                // video (e.g. session limit, odd frame size) or still overshoots, fall back to libx264 below.
+                double budget = 0.93;
+                try
+                {
+                    for (int attempt = 0; attempt < 2; attempt++)
+                    {
+                        var (videoKbps, audioKbps) = ComputeShrinkBitrates(limit, duration, hasAudio, budget);
+                        if (videoKbps < 60) break;
+                        int maxH = ShrinkHeightForBitrate(videoKbps);
+                        if (height > 0) maxH = Math.Min(maxH, height);
+                        var vf = $"scale=-2:'trunc(min({maxH},ih)/2)*2'";
+                        var args = new List<string>
+                        {
+                            "-hide_banner", "-nostdin", "-y", "-i", source, "-map", "0:V:0", "-vf", vf,
+                            "-c:v", hw.Codec,
+                        };
+                        args.AddRange(hw.ExtraArgs);
+                        args.AddRange(new[]
+                        {
+                            "-b:v", videoKbps + "k", "-maxrate", (int)(videoKbps * 1.25) + "k", "-bufsize", videoKbps * 2 + "k",
+                            "-pix_fmt", hw.PixFmt,
+                        });
+                        if (hasAudio) args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", audioKbps + "k", "-ac", "2" }); else args.Add("-an");
+                        args.AddRange(new[] { "-movflags", "+faststart", "-map_metadata", "0", "-progress", "pipe:1", "-nostats", "-f", "mp4", tmp });
+                        await RunFfmpegAsync(ff, args, duration, 0, 1, it, ct);
 
-                // -pass:v, not -pass: only the picture uses two passes (the sound has no first-pass log).
-                var pass1 = new List<string>(common) { "-pass:v", "1", "-an", "-f", "null", "-" };
-                await RunFfmpegAsync(ff, pass1, duration, 0, 0.5, it, ct);
-                var pass2 = new List<string>(common) { "-pass:v", "2" };
-                if (hasAudio) pass2.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", audioKbps + "k", "-ac", "2" }); else pass2.Add("-an");
-                pass2.AddRange(new[] { "-movflags", "+faststart", "-map_metadata", "0", "-f", "mp4", tmp });
-                await RunFfmpegAsync(ff, pass2, duration, 0.5, 0.5, it, ct);
+                        var got = File.Exists(tmp) ? new FileInfo(tmp).Length : 0;
+                        if (got > 0 && got <= limit) { fitted = true; break; }
+                        if (attempt == 0 && got > 0) budget *= 0.85 * limit / got;
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+                if (!fitted)
+                {
+                    try { File.Delete(tmp); } catch { }
+                    it.Progress = 0;
+                }
+            }
 
-                if (new FileInfo(tmp).Length <= limit) break;
-                if (attempt == 1) throw new InvalidOperationException($"Couldn't get this video under {it.Options.TargetSizeMB} MB. Try a bigger size or only part of it.");
-                budget *= 0.85 * limit / new FileInfo(tmp).Length;
+            if (!fitted)
+            {
+                // Leave about 4% for the MP4 container; try once more with less if the first result is still too big.
+                double budget = 0.96;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    var (videoKbps, audioKbps) = ComputeShrinkBitrates(limit, duration, hasAudio, budget);
+                    if (videoKbps < 60)
+                        throw new InvalidOperationException($"This video is too long to look OK in {it.Options.TargetSizeMB} MB. Try downloading only part of it, or a bigger size.");
+                    // Fewer pixels when there's little room per second keeps it sharp instead of blocky.
+                    int maxH = ShrinkHeightForBitrate(videoKbps);
+                    if (height > 0) maxH = Math.Min(maxH, height);
+                    var vf = $"scale=-2:'trunc(min({maxH},ih)/2)*2'";
+                    // 0:V is the video itself, not an embedded cover picture.
+                    var common = new List<string> { "-hide_banner", "-nostdin", "-y", "-i", source, "-map", "0:V:0", "-vf", vf, "-c:v", "libx264", "-preset", "medium",
+                        "-pix_fmt", "yuv420p",
+                        "-b:v", videoKbps + "k", "-maxrate", (int)(videoKbps * 1.4) + "k", "-bufsize", videoKbps * 2 + "k", "-passlogfile", passLog, "-progress", "pipe:1", "-nostats" };
+
+                    // -pass:v, not -pass: only the picture uses two passes (the sound has no first-pass log).
+                    var pass1 = new List<string>(common) { "-pass:v", "1", "-an", "-f", "null", "-" };
+                    await RunFfmpegAsync(ff, pass1, duration, 0, 0.5, it, ct);
+                    var pass2 = new List<string>(common) { "-pass:v", "2" };
+                    if (hasAudio) pass2.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", audioKbps + "k", "-ac", "2" }); else pass2.Add("-an");
+                    pass2.AddRange(new[] { "-movflags", "+faststart", "-map_metadata", "0", "-f", "mp4", tmp });
+                    await RunFfmpegAsync(ff, pass2, duration, 0.5, 0.5, it, ct);
+
+                    if (new FileInfo(tmp).Length <= limit) break;
+                    if (attempt == 1) throw new InvalidOperationException($"Couldn't get this video under {it.Options.TargetSizeMB} MB. Try a bigger size or only part of it.");
+                    budget *= 0.85 * limit / new FileInfo(tmp).Length;
+                }
             }
             if (!keepSource) try { File.Delete(source); } catch { }
             File.Move(tmp, target, true);
@@ -805,6 +940,93 @@ public static class Engine
         it.FilePath = target;
         it.TotalBytes = new FileInfo(target).Length;
         it.Progress = 1; it.Phase = "";
+    }
+
+    static (int videoKbps, int audioKbps) ComputeShrinkBitrates(long limit, double duration, bool hasAudio, double budget)
+    {
+        double totalKbps = limit * 8 * budget / 1000 / duration;
+        int audioKbps = !hasAudio ? 0 : totalKbps > 1000 ? 128 : totalKbps > 400 ? 96 : totalKbps > 160 ? 64 : 32;
+        return ((int)(totalKbps - audioKbps), audioKbps);
+    }
+
+    sealed record HwEncoder(string Codec, string PixFmt, string[] ExtraArgs);
+
+    static readonly SemaphoreSlim HwProbeLock = new(1, 1);
+    static string? _hwProbedPath;
+    static HwEncoder? _hwEncoder;
+
+    /// <summary>Probes once per ffmpeg binary for a working hardware H.264 encoder (NVENC, Quick Sync, AMF,
+    /// VideoToolbox) by encoding a single test frame. Returns null if none work (falls back to libx264).</summary>
+    static async Task<HwEncoder?> DetectHwEncoderAsync(string ff, CancellationToken ct)
+    {
+        if (Platform.IsAndroid || Runner != null) return null;
+        lock (ToolLock)
+            if (string.Equals(_hwProbedPath, ff, StringComparison.Ordinal)) return _hwEncoder;
+
+        await HwProbeLock.WaitAsync(ct);
+        try
+        {
+            lock (ToolLock)
+                if (string.Equals(_hwProbedPath, ff, StringComparison.Ordinal)) return _hwEncoder;
+
+            HwEncoder[] candidates = Platform.IsWindows
+                ? new HwEncoder[]
+                {
+                    new("h264_nvenc", "yuv420p", new[] { "-preset", "p4", "-rc", "vbr", "-multipass", "qres" }),
+                    new("h264_nvenc", "yuv420p", new[] { "-preset", "p4", "-rc", "vbr" }),
+                    new("h264_qsv",   "nv12",    new[] { "-preset", "medium" }),
+                    new("h264_amf",   "yuv420p", new[] { "-quality", "balanced", "-rc", "vbr_peak" }),
+                }
+                : Platform.IsMac
+                ? new HwEncoder[]
+                {
+                    new("h264_videotoolbox", "yuv420p", Array.Empty<string>()),
+                }
+                : new HwEncoder[]
+                {
+                    new("h264_nvenc", "yuv420p", new[] { "-preset", "p4", "-rc", "vbr", "-multipass", "qres" }),
+                    new("h264_nvenc", "yuv420p", new[] { "-preset", "p4", "-rc", "vbr" }),
+                    new("h264_qsv",   "nv12",    new[] { "-preset", "medium" }),
+                };
+
+            HwEncoder? found = null;
+            foreach (var enc in candidates)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (await ProbeHwEncoderAsync(ff, enc, ct)) { found = enc; break; }
+            }
+            lock (ToolLock) { _hwProbedPath = ff; _hwEncoder = found; }
+            return found;
+        }
+        finally { HwProbeLock.Release(); }
+    }
+
+    static async Task<bool> ProbeHwEncoderAsync(string ff, HwEncoder enc, CancellationToken ct)
+    {
+        var args = new List<string>
+        {
+            "-hide_banner", "-nostdin", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1:r=10",
+            "-frames:v", "1",
+            "-c:v", enc.Codec,
+        };
+        args.AddRange(enc.ExtraArgs);
+        args.AddRange(new[] { "-b:v", "1000k", "-maxrate", "1250k", "-bufsize", "2000k", "-pix_fmt", enc.PixFmt, "-f", "null", "-" });
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(5000);
+            using var p = Process.Start(Psi(ff, args));
+            if (p == null) return false;
+            using var reg = timeout.Token.Register(() => { try { p.Kill(true); } catch { } });
+            var o = p.StandardOutput.ReadToEndAsync();
+            var e = p.StandardError.ReadToEndAsync();
+            await p.WaitForExitAsync(timeout.Token);
+            await Task.WhenAll(o, e);
+            return p.ExitCode == 0;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return false; }
     }
 
     /// <summary>Length in seconds, whether there's sound, and the picture's height, read from ffmpeg's description of the file.</summary>

@@ -166,18 +166,28 @@ public static class Updater
         using var resp = await Engine.Http.GetAsync(u.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct);
         resp.EnsureSuccessStatusCode();
         long total = resp.Content.Headers.ContentLength ?? u.Size;
+        progress.Report((total > 0 ? $"Downloading update: 0 B of {Fmt.Bytes(total)}" : "Downloading update: 0 B", 0));
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         await using (var src = await resp.Content.ReadAsStreamAsync(ct))
         await using (var dst = File.Create(dest))
         {
-            var buf = new byte[1 << 16]; long done = 0; int n;
+            var buf = new byte[1 << 16]; long done = 0, reported = 0; int n;
+            long lastReport = Environment.TickCount64 - 60;
             while ((n = await src.ReadAsync(buf, ct)) > 0)
             {
                 await dst.WriteAsync(buf.AsMemory(0, n), ct);
                 hash.AppendData(buf, 0, n);
                 done += n;
-                progress.Report(($"Downloading update: {Fmt.Bytes(done)}{(total > 0 ? " of " + Fmt.Bytes(total) : "")}", total > 0 ? (double)done / total : 0));
+                var now = Environment.TickCount64;
+                if (now - lastReport >= 60 || (total > 0 && done >= total))
+                {
+                    lastReport = now;
+                    reported = done;
+                    progress.Report(($"Downloading update: {Fmt.Bytes(done)}{(total > 0 ? " of " + Fmt.Bytes(total) : "")}", total > 0 ? (double)done / total : 0));
+                }
             }
+            if (done != reported)
+                progress.Report(($"Downloading update: {Fmt.Bytes(done)}{(total > 0 ? " of " + Fmt.Bytes(total) : "")}", total > 0 ? (double)done / total : 0));
         }
         var got = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
         bool sizeOk = u.Size <= 0 || new FileInfo(dest).Length == u.Size;

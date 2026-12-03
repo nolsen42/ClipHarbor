@@ -251,14 +251,75 @@ public class PhoneView : Grid
         // Size limit: re-encode the finished video to fit, e.g. for Discord.
         var limit = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = DownloadOptions.SizeLimits.Select(s => s.mb == 0 ? "No size limit" : "Fit in " + s.label).ToList() };
         limit.SelectedIndex = Math.Max(0, Array.FindIndex(DownloadOptions.SizeLimits, s => s.mb == o.TargetSizeMB));
+        var sizeNote = new TextBlock { Classes = { "sub", "small" }, Margin = new Thickness(0, -8, 0, 0), TextWrapping = TextWrapping.Wrap, IsVisible = false };
         // Part of the video
         bool canClip = !info.IsPlaylist && !info.IsDirectFile && info.Duration > 0;
         var clip = new CheckBox { Content = "Only part:", VerticalAlignment = VerticalAlignment.Center };
         var from = new TextBox { Text = "0:00", Width = 86, VerticalContentAlignment = VerticalAlignment.Center };
         var to = new TextBox { Text = Fmt.Time(info.Duration), Width = 86, VerticalContentAlignment = VerticalAlignment.Center };
-        from.TextChanged += (_, _) => { if (from.IsFocused) clip.IsChecked = true; };
-        to.TextChanged += (_, _) => { if (to.IsFocused) clip.IsChecked = true; };
+        var clipNote = new TextBlock { Classes = { "sub", "small" }, Margin = new Thickness(0, -8, 0, 0), TextWrapping = TextWrapping.Wrap, IsVisible = false };
         var clipRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, IsVisible = canClip, Children = { clip, from, Ui.Text("to", "sub"), to } };
+
+        double EffectiveClipDuration()
+        {
+            if (!canClip || clip.IsChecked != true) return 0;
+            double s = Engine.ParseTime(from.Text), e = Engine.ParseTime(to.Text);
+            if (s < 0 || e < 0 || e > info.Duration + 1) return 0;
+            double len = Math.Min(e, info.Duration) - s;
+            return len >= 0.5 ? len : 0;
+        }
+
+        void UpdateSizeNote()
+        {
+            int mb = limit.IsVisible ? DownloadOptions.SizeLimits[Math.Max(0, limit.SelectedIndex)].mb : 0;
+            int h = quality.SelectedIndex >= 0 && quality.SelectedIndex < heights.Count ? heights[quality.SelectedIndex] : 0;
+            var (note, warn) = Engine.SizeLimitNote(mb, info, h, EffectiveClipDuration());
+            sizeNote.Text = note;
+            sizeNote.Classes.Set("warn", warn);
+            sizeNote.Classes.Set("sub", !warn);
+            sizeNote.IsVisible = note.Length > 0;
+        }
+
+        void ShowClipError(string message)
+        {
+            clipNote.Text = message;
+            clipNote.Classes.Set("bad", true);
+            clipNote.Classes.Set("sub", false);
+            clipNote.IsVisible = true;
+        }
+
+        void UpdateClipNote()
+        {
+            if (!canClip || clip.IsChecked != true)
+            {
+                clipNote.IsVisible = false;
+                clipNote.Classes.Set("bad", false);
+                clipNote.Classes.Set("sub", true);
+                UpdateSizeNote();
+                return;
+            }
+            double s = Engine.ParseTime(from.Text), e = Engine.ParseTime(to.Text);
+            if (s >= 0 && e >= 0 && e <= info.Duration + 1 && Math.Min(e, info.Duration) - s >= 0.5)
+            {
+                clipNote.Text = Lang.T("Clip length: {0}", Fmt.ClipLength(Math.Min(e, info.Duration) - s));
+                clipNote.Classes.Set("bad", false);
+                clipNote.Classes.Set("sub", true);
+                clipNote.IsVisible = true;
+            }
+            else
+            {
+                clipNote.IsVisible = false;
+                clipNote.Classes.Set("bad", false);
+                clipNote.Classes.Set("sub", true);
+            }
+            UpdateSizeNote();
+        }
+
+        from.TextChanged += (_, _) => { if (from.IsFocused) clip.IsChecked = true; UpdateClipNote(); };
+        to.TextChanged += (_, _) => { if (to.IsFocused) clip.IsChecked = true; UpdateClipNote(); };
+        clip.IsCheckedChanged += (_, _) => UpdateClipNote();
+        limit.SelectionChanged += (_, _) => UpdateSizeNote();
+        quality.SelectionChanged += (_, _) => UpdateSizeNote();
 
         void KindChanged()
         {
@@ -266,6 +327,7 @@ public class PhoneView : Grid
             quality.IsVisible = limit.IsVisible = video.IsChecked == true && !info.IsDirectFile;
             audioFormat.IsVisible = audio.IsChecked == true;
             gifSize.IsVisible = webp.IsVisible = gif.IsChecked == true;
+            UpdateSizeNote();
         }
         video.IsCheckedChanged += (_, _) => KindChanged();
         audio.IsCheckedChanged += (_, _) => KindChanged();
@@ -285,7 +347,10 @@ public class PhoneView : Grid
         head.Children.AddRange(new Control[] { thumb, text });
 
         var cancel = Ui.Button("Cancel");
-        var ok = Ui.Button("Download", Icons.Download, "accent");
+        var okLabel = info.IsPlaylist
+            ? (info.Entries.Count == 1 ? "Download 1 video" : $"Download {info.Entries.Count} videos")
+            : "Download";
+        var ok = Ui.Button(okLabel, Icons.Download, "accent");
         cancel.HorizontalAlignment = ok.HorizontalAlignment = HorizontalAlignment.Stretch;
         cancel.HorizontalContentAlignment = ok.HorizontalContentAlignment = HorizontalAlignment.Center;
         var buttons = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Margin = new Thickness(0, 6, 0, 0) };
@@ -302,7 +367,7 @@ public class PhoneView : Grid
             {
                 head,
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20, Children = { video, audio, gif } },
-                quality, audioFormat, gifSize, webp, limit, clipRow,
+                quality, audioFormat, gifSize, webp, limit, sizeNote, clipRow, clipNote,
                 Ui.Text("Saved in Download/ClipHarbor", "sub", "small"),
                 buttons,
             } } },
@@ -319,9 +384,10 @@ public class PhoneView : Grid
             if (canClip && clip.IsChecked == true)
             {
                 double s = Engine.ParseTime(from.Text), e = Engine.ParseTime(to.Text);
-                if (s < 0 || e < 0) { Banner("Type the times like 90, 1:30 or 1:02:03.", true); return; }
+                if (s < 0 || e < 0) { ShowClipError("Type the times like 90, 1:30 or 1:02:03."); return; }
+                if (e > info.Duration + 1) { ShowClipError($"The video is only {Fmt.Time(info.Duration)} long."); return; }
                 e = Math.Min(e, info.Duration);
-                if (e - s < 0.5) { Banner("The end of the part has to come after the start.", true); return; }
+                if (e - s < 0.5) { ShowClipError("The end of the part has to come after the start."); return; }
                 if (s > 0.5 || e < info.Duration - 0.5) { cs = s; ce = e; }
             }
             o.Kind = audio.IsChecked == true ? MediaKind.Audio : gif.IsChecked == true ? MediaKind.Animation : MediaKind.Video;

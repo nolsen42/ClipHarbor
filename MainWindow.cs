@@ -29,6 +29,7 @@ public class MainWindow : Window
     readonly SubscriptionsView _subs;
     readonly Border _banner = new() { Classes = { "banner" }, IsVisible = false, Padding = new Thickness(20, 10, 14, 10) };
     readonly TextBlock _bannerText = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+    readonly ProgressBar _bannerBar = new() { Classes = { "thin" }, Minimum = 0, Maximum = 1, MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 0, 12, 0), IsVisible = false };
     readonly Button _bannerBtn = Ui.Button("", null, "accent");
     readonly Button _bannerClose = Ui.IconButton(Icons.Close, "Close");
     readonly TextBlock _status = new() { Classes = { "sub" }, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -42,7 +43,7 @@ public class MainWindow : Window
     readonly Button _clearDone = Ui.Button("Clear finished", Icons.Clear);
     Grid? _top;
     TextBlock? _smartLabel, _smartDot, _smartDesc;
-    CancellationTokenSource? _analyzeCts, _batchCts;
+    CancellationTokenSource? _analyzeCts, _batchCts, _updateCts;
     Action? _bannerAction;
     bool _dirty, _quitting, _workStarted;
     readonly Action _shutdown;
@@ -147,7 +148,14 @@ public class MainWindow : Window
 
     UpdateInfo? _update;
     DateTime _lastUpdateCheck = DateTime.MinValue;
-    bool _updating;
+    bool _updating, _quietUpdating, _showQuietUpdate, _restartAfterQuietUpdate;
+    (string text, double frac)? _lastQuietProgress;
+
+    static string FormatUpdateProgress(string text, double frac) =>
+        text + (frac > 0 && frac < 1 ? $"  ({frac * 100:0}%)" : "");
+
+    static string InitialUpdateText(UpdateInfo u) =>
+        u.Size > 0 ? $"Downloading update: 0 B of {Fmt.Bytes(u.Size)}" : "Downloading update: 0 B";
 
     /// <summary>Looks for a newer release on GitHub. Automatic checks stay quiet unless one is found.</summary>
     public async Task CheckForUpdateAsync(bool manual)
@@ -186,11 +194,30 @@ public class MainWindow : Window
     {
         var exe = Platform.AppPath ?? "";
         if (exe.Length == 0 || !Updater.CanInstall(u, exe)) { if (!_banner.IsVisible) ShowUpdateBanner(); return; }
-        _updating = true; // also stops further checks: the update is on disk from here on
-        try { _readyProgram = await Updater.InstallAsync(u, exe, new Progress<(string, double)>(_ => { }), CancellationToken.None); }
-        catch { _updating = false; if (!_banner.IsVisible) ShowUpdateBanner(); return; }
+        _updating = _quietUpdating = true; // also stops further checks: the update is on disk from here on
+        _showQuietUpdate = _restartAfterQuietUpdate = false;
+        _lastQuietProgress = null;
+        var prog = new Progress<(string text, double frac)>(p =>
+        {
+            _lastQuietProgress = p;
+            if (_showQuietUpdate) ShowBannerProgress(FormatUpdateProgress(p.text, p.frac), p.frac, p.frac <= 0);
+        });
+        try { _readyProgram = await Updater.InstallAsync(u, exe, prog, CancellationToken.None); }
+        catch (Exception ex)
+        {
+            _updating = _quietUpdating = false;
+            bool showErr = _showQuietUpdate;
+            _showQuietUpdate = _restartAfterQuietUpdate = false;
+            if (showErr) ShowBanner("Couldn't update: " + ex.Message, "Open download page", () => Platform.Open(u.PageUrl), true);
+            else if (!_banner.IsVisible) ShowUpdateBanner();
+            return;
+        }
+        _quietUpdating = false;
+        bool restartNow = _restartAfterQuietUpdate;
+        _showQuietUpdate = _restartAfterQuietUpdate = false;
         _readyVersion = u.Version.ToString(3);
-        if (!IsVisible && Idle) RestartIntoUpdate(hidden: true);
+        if (restartNow) RestartIntoUpdate(hidden: false);
+        else if (!IsVisible && Idle) RestartIntoUpdate(hidden: true);
         else ShowRestartBanner();
     }
 
@@ -221,7 +248,7 @@ public class MainWindow : Window
     async Task UpdateNowAsync()
     {
         if (_readyProgram != null) { RestartIntoUpdate(hidden: false); return; }
-        if (_update is not { } u || _updating) return;
+        if (_update is not { } u || (_updating && !_quietUpdating)) return;
         var exe = Platform.AppPath ?? "";
         var notes = u.Notes.Trim();
         if (notes.Length > 800) notes = notes[..800].TrimEnd() + "…";
@@ -233,12 +260,33 @@ public class MainWindow : Window
         if (!await Dialog.Ask(this, $"Update to ClipHarbor {u.Version.ToString(3)}", text, canInstall ? "Update" : "Open download page", "Not now")) return;
         if (!canInstall) { Platform.Open(u.PageUrl); return; }
 
+        // A background update may have finished or started while the confirmation dialog was open.
+        if (_readyProgram != null) { RestartIntoUpdate(hidden: false); return; }
+        if (_updating)
+        {
+            if (_quietUpdating)
+            {
+                _showQuietUpdate = _restartAfterQuietUpdate = true;
+                if (_lastQuietProgress is { } lp) ShowBannerProgress(FormatUpdateProgress(lp.text, lp.frac), lp.frac, lp.frac <= 0);
+                else ShowBannerProgress(InitialUpdateText(u), 0, indeterminate: true);
+            }
+            return;
+        }
+
         _updating = true;
-        _bannerBtn.IsVisible = false;
-        var prog = new Progress<(string text, double frac)>(p => _bannerText.Text = p.text + (p.frac > 0 && p.frac < 1 ? $"  ({p.frac * 100:0}%)" : ""));
+        using var cts = _updateCts = new CancellationTokenSource();
+        var token = cts.Token;
+        bool active = true;
+        ShowBannerProgress(InitialUpdateText(u), 0, indeterminate: true);
+        var prog = new Progress<(string text, double frac)>(p =>
+        {
+            if (active && !token.IsCancellationRequested)
+                ShowBannerProgress(FormatUpdateProgress(p.text, p.frac), p.frac, p.frac <= 0);
+        });
         try
         {
-            var program = await Updater.InstallAsync(u, exe, prog, CancellationToken.None);
+            var program = await Updater.InstallAsync(u, exe, prog, token);
+            active = false;
             // Hand over: save everything, start the new version, and close this one.
             _quitting = true;
             foreach (var c in _running.Values) c.Cancel();
@@ -248,10 +296,22 @@ public class MainWindow : Window
             Close();
             _shutdown();
         }
+        catch (OperationCanceledException)
+        {
+            active = false;
+            _updating = false;
+            HideBanner();
+        }
         catch (Exception ex)
         {
+            active = false;
             _updating = false;
             ShowBanner("Couldn't update: " + ex.Message, "Open download page", () => Platform.Open(u.PageUrl), true);
+        }
+        finally
+        {
+            active = false;
+            if (_updateCts == cts) _updateCts = null;
         }
     }
 
@@ -275,6 +335,7 @@ public class MainWindow : Window
     {
         if (_quitting) return;
         _quitting = true;
+        _updateCts?.Cancel();
         foreach (var c in _running.Values) c.Cancel();
         foreach (var it in _state.Items.Where(i => i.Status == ItemStatus.Downloading)) it.Status = ItemStatus.Queued;
         if (_shot == null) try { _state.Save(); } catch { }
@@ -290,6 +351,7 @@ public class MainWindow : Window
             if (!await Dialog.Ask(this, "ClipHarbor", "Downloads are still running. They'll pause and you can resume them next time. Quit now?", "Quit", "Keep downloading")) return;
         }
         _quitting = true;
+        _updateCts?.Cancel();
         foreach (var c in _running.Values) c.Cancel();
         foreach (var it in _state.Items.Where(i => i.Status == ItemStatus.Downloading)) it.Status = ItemStatus.Paused;
         if (_shot == null) _state.Save();
@@ -355,10 +417,11 @@ public class MainWindow : Window
         _bannerBtn.Margin = new Thickness(12, 0, 6, 0);
         _bannerBtn.VerticalAlignment = _bannerClose.VerticalAlignment = VerticalAlignment.Center;
         _bannerBtn.Click += (_, _) => _bannerAction?.Invoke();
-        _bannerClose.Click += (_, _) => { _batchCts?.Cancel(); _analyzeCts?.Cancel(); _banner.IsVisible = false; };
+        _bannerClose.Click += (_, _) => { _batchCts?.Cancel(); _analyzeCts?.Cancel(); _updateCts?.Cancel(); _showQuietUpdate = _restartAfterQuietUpdate = false; HideBanner(); };
+        var bannerContent = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { _bannerText, _bannerBar } };
         var bannerDock = new DockPanel();
         DockPanel.SetDock(_bannerClose, Dock.Right); DockPanel.SetDock(_bannerBtn, Dock.Right);
-        bannerDock.Children.AddRange(new Control[] { _bannerClose, _bannerBtn, _bannerText });
+        bannerDock.Children.AddRange(new Control[] { _bannerClose, _bannerBtn, bannerContent });
         _banner.Child = bannerDock;
         _banner.MinHeight = 52;
 
@@ -391,14 +454,41 @@ public class MainWindow : Window
     /// <summary>Whether the banner is the "install the engine" one (its text is translated, so it can't be recognized by it).</summary>
     bool _setupBanner;
 
+    void HideBanner()
+    {
+        _bannerBar.IsVisible = false;
+        _bannerBar.IsIndeterminate = false;
+        _bannerBar.Classes.Set("finishing", false);
+        _bannerBar.Value = 0;
+        _banner.IsVisible = false;
+    }
+
     void ShowBanner(string text, string? button, Action? action, bool warn = false)
     {
         _setupBanner = false;
+        _bannerBar.IsVisible = false;
+        _bannerBar.IsIndeterminate = false;
+        _bannerBar.Classes.Set("finishing", false);
+        _bannerBar.Value = 0;
         _bannerText.Text = text;
         _banner.Classes.Set("warn", warn);
         _bannerBtn.IsVisible = button != null;
         if (button != null) _bannerBtn.Content = button;
         _bannerAction = action;
+        _banner.IsVisible = true;
+    }
+
+    void ShowBannerProgress(string text, double frac, bool indeterminate = false)
+    {
+        _setupBanner = false;
+        _banner.Classes.Set("warn", false);
+        _bannerBtn.IsVisible = false;
+        _bannerAction = null;
+        _bannerText.Text = text;
+        _bannerBar.IsIndeterminate = indeterminate;
+        _bannerBar.Value = Math.Clamp(frac, 0, 1);
+        _bannerBar.Classes.Set("finishing", !indeterminate && frac >= 1);
+        _bannerBar.IsVisible = true;
         _banner.IsVisible = true;
     }
 
@@ -585,7 +675,7 @@ public class MainWindow : Window
                 return null;
             }
             if (cts.IsCancellationRequested) return null;
-            _banner.IsVisible = false;
+            HideBanner();
 
             DownloadOptions opts;
             List<PlaylistEntry> entries;
@@ -651,17 +741,25 @@ public class MainWindow : Window
 
     async Task InstallEngine(string? retryUrl)
     {
-        _bannerBtn.IsVisible = false;
-        var prog = new Progress<(string text, double frac)>(p => { _bannerText.Text = "Installing download engine — " + Lang.T(p.text) + (p.frac > 0 && p.frac < 1 ? $"  ({p.frac * 100:0}%)" : ""); });
+        bool active = true;
+        ShowBannerProgress("Installing download engine — " + Lang.T("Downloading…"), 0, indeterminate: true);
+        var prog = new Progress<(string text, double frac)>(p =>
+        {
+            if (!active) return;
+            var label = "Installing download engine — " + Lang.T(p.text) + (p.frac > 0 && p.frac < 1 ? $"  ({p.frac * 100:0}%)" : "");
+            ShowBannerProgress(label, p.frac, p.frac <= 0);
+        });
         try
         {
             await Engine.InstallEngineAsync(prog, true, CancellationToken.None);
+            active = false;
             ShowBanner("Download engine installed. You're all set.", null, null);
             _ = RefreshFooter();
             if (retryUrl != null) await AnalyzeAndQueue(retryUrl, _state.Settings.SmartMode ? _state.Settings.SmartOptions : null, _state.Settings.SmartMode);
         }
         catch (Exception ex)
         {
+            active = false;
             ShowBanner("Couldn't install the engine: " + ex.Message, "Try again", () => _ = InstallEngine(retryUrl), true);
         }
     }
@@ -754,7 +852,7 @@ public class MainWindow : Window
         else
         {
             _state.Settings.SmartMode = false;
-            _banner.IsVisible = false;
+            HideBanner();
         }
         ShowSmart();
         Changed();
@@ -778,7 +876,7 @@ public class MainWindow : Window
             if (!StartAtLogin.Set(_state.Settings.StartAtLogin) && _state.Settings.StartAtLogin)
                 await Dialog.Info(this, "Settings", "ClipHarbor couldn't set itself to start when you sign in. Your other settings were saved.");
         }
-        if (Engine.HasEngine && _banner.IsVisible && _setupBanner) _banner.IsVisible = false;
+        if (Engine.HasEngine && _banner.IsVisible && _setupBanner) HideBanner();
         if (d.UpdateRequested && d.FoundUpdate != null) { _update = d.FoundUpdate; await UpdateNowAsync(); }
         else if (_readyProgram != null && d.FoundUpdate != null) ShowRestartBanner();
         else if (d.FoundUpdate != null) { _update = d.FoundUpdate; ShowUpdateBanner(); }
@@ -1161,7 +1259,7 @@ public class MainWindow : Window
             new DownloadItem { Title = "Episode 12: Building a tiny cabin", Uploader = "Workshop", DurationSeconds = 932, Options = new DownloadOptions { MaxHeight = 720 }, Status = ItemStatus.Paused, Progress = .63, TotalBytes = 98_000_000, Added = now.AddMinutes(-7) },
             new DownloadItem { Title = "Private video", Options = o.Clone(), Status = ItemStatus.Failed, Message = "YouTube only shares this video with people who are signed in. Turn on \"Use sign-in from browser\" in Settings and pick a browser where you're signed in to YouTube.", Added = now.AddMinutes(-9) },
         });
-        _banner.IsVisible = false;
+        HideBanner();
         Window? d = null;
         if (what.Contains("gif"))
         {
