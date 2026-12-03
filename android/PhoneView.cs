@@ -357,10 +357,16 @@ public class PhoneView : Grid
 
     // ---------------- long-press menu for a finished download ----------------
 
-    /// <summary>Share, make a GIF, make it smaller for Discord, or delete it.</summary>
+    /// <summary>Share, make a GIF, make it smaller for Discord, or delete it. If the file was deleted elsewhere
+    /// (Gallery, Files), only removing it from the list is left, so the row doesn't stay forever.</summary>
     void ShowItemMenu(DownloadItem it)
     {
-        if (it.Status != ItemStatus.Done || !File.Exists(it.FilePath)) return;
+        if (it.Status != ItemStatus.Done) return;
+        if (!File.Exists(it.FilePath))
+        {
+            ShowMenu(Lang.Keep(it.Title), new List<(string, Geometry, Action)> { ("Remove from list", Icons.Close, () => { _state.Items.Remove(it); Changed(); }) });
+            return;
+        }
         bool isVideo = new[] { ".mp4", ".mkv", ".webm", ".mov", ".m4v" }.Contains(Path.GetExtension(it.FilePath).ToLowerInvariant());
         var items = new List<(string, Geometry, Action)> { ("Share", Icons.Link, () => AndroidSetup.Share(it.FilePath)) };
         if (isVideo)

@@ -792,7 +792,7 @@ public static class Engine
             var stem = it.FileName.Length > 0 ? SafeName(it.FileName) : YtDlpName(it.Title);
             // Android doesn't list other apps' files in a folder, but tells whether a named one is there.
             if (stem.Length > 0)
-                foreach (var ext in new[] { it.Options.Format, "mp4", "mkv", "webm", "mp3", "m4a", "opus", "flac", "ogg", "mov", "gif", "webp" }.Distinct())
+                foreach (var ext in GuessExts.Prepend(it.Options.Format).Distinct())
                     paths.Add(Path.Combine(folder, stem + "." + ext));
         }
         foreach (var path in paths)
@@ -810,16 +810,29 @@ public static class Engine
         title.Replace('/', '⧸').Replace('\\', '⧹').Replace(':', '：').Replace('*', '＊').Replace('?', '？')
              .Replace('"', '＂').Replace('<', '＜').Replace('>', '＞').Replace('|', '｜').Trim();
 
+    /// <summary>The kinds of file a download can end up as, for looking up a name directly.</summary>
+    static readonly string[] GuessExts = { "mp4", "mkv", "webm", "mp3", "m4a", "opus", "flac", "ogg", "mov", "gif", "webp" };
+
+    /// <summary>"Name (2)", or the next number no file in the folder uses yet. The name is shortened first so the
+    /// number always fits in SafeName's limit (otherwise it was cut off, and the same taken name came back forever).
+    /// Each name is also looked up directly, because Android doesn't list files left by an earlier install.</summary>
+    public static string FreeName(string dir, string name)
+    {
+        var stem = SafeName(name);
+        if (stem.Length > 110) stem = stem[..110].TrimEnd().TrimEnd('.');
+        for (int n = 2; ; n++)
+        {
+            var free = $"{stem} ({n})";
+            bool taken = Directory.Exists(dir) &&
+                (Directory.EnumerateFiles(dir, free + ".*").Any() || GuessExts.Any(e => File.Exists(Path.Combine(dir, free + "." + e))));
+            if (!taken || n >= 9999) return free;
+        }
+    }
+
     /// <summary>Downloads once more as "Title (2)" (or the next free number) next to the file it can't use.</summary>
     static async Task AgainUnderFreeName(DownloadItem it, string other, CancellationToken ct)
     {
-        var dir = Path.GetDirectoryName(other) ?? "";
-        var name = Path.GetFileNameWithoutExtension(other);
-        string free;
-        int n = 2;
-        do free = $"{name} ({n++})";
-        while (Directory.EnumerateFiles(dir, SafeName(free) + ".*").Any());
-        it.FileName = free;
+        it.FileName = FreeName(Path.GetDirectoryName(other) ?? "", Path.GetFileNameWithoutExtension(other));
         it.FilePath = ""; it.AlreadyThere = "";
         it.Progress = 0; it.DoneBytes = 0; it.Phase = "";
         await YtDlpWithSignInAsync(it, ct);

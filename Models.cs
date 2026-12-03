@@ -230,11 +230,7 @@ public class AppState
         if (!Items.Any(o => o != it && o.Status == ItemStatus.Done && o.Url != it.Url && string.Equals(o.FilePath, it.FilePath, PathCase))) return false;
         var dir = Path.GetDirectoryName(it.FilePath) ?? "";
         var name = it.FileName.Length > 0 ? it.FileName : Path.GetFileNameWithoutExtension(it.FilePath);
-        string free;
-        int n = 2;
-        do free = $"{name} ({n++})";
-        while (Directory.Exists(dir) && Directory.EnumerateFiles(dir, Engine.SafeName(free) + ".*").Any());
-        it.FileName = free;
+        it.FileName = Engine.FreeName(dir, name);
         it.FilePath = "";
         it.Progress = 0; it.DoneBytes = 0; it.TotalBytes = 0;
         it.Status = ItemStatus.Queued;
