@@ -2035,7 +2035,7 @@ public static class Engine
     {
         bool skipPremium = it.SkipPremiumAudio;
         it.SkipPremiumAudio = false;
-        if (!skipPremium) it.AudioFallback = AudioFallbackKind.None;
+        if (!skipPremium || it.Options.Kind == MediaKind.Animation) it.AudioFallback = AudioFallbackKind.None;
         if (!skipPremium && it.Options.Kind != MediaKind.Animation && UsePremiumAudio(it.Url))
         {
             it.AudioFallback = await RunPremiumAsync((signedIn, clients) => YtDlpOnceAsync(it, signedIn, ct, folderOverride, clients), it.UseSignIn, ct);
@@ -2683,26 +2683,41 @@ public static class Engine
         finally { try { Directory.Delete(tmp, true); } catch { } }
     }
 
+    static readonly TimeSpan FetchReadTimeout = TimeSpan.FromSeconds(45);
+
     static async Task FetchAsync(string url, string dest, string label, IProgress<(string, double)> progress, CancellationToken ct, HttpClient? http = null)
     {
+        var client = http ?? Http;
+        var readTimeout = client.Timeout > TimeSpan.Zero && client.Timeout < FetchReadTimeout
+            ? client.Timeout
+            : FetchReadTimeout;
+        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
-            using var resp = await (http ?? Http).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            readCts.CancelAfter(readTimeout);
+            using var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, readCts.Token);
+            readCts.CancelAfter(Timeout.InfiniteTimeSpan);
             resp.EnsureSuccessStatusCode();
             long total = resp.Content.Headers.ContentLength ?? 0;
-            await using var src = await resp.Content.ReadAsStreamAsync(ct);
+            readCts.CancelAfter(readTimeout);
+            await using var src = await resp.Content.ReadAsStreamAsync(readCts.Token);
+            readCts.CancelAfter(Timeout.InfiniteTimeSpan);
             await using var dst = File.Create(dest);
             var buf = new byte[1 << 16]; long done = 0; int n;
-            while ((n = await src.ReadAsync(buf, ct)) > 0)
+            while (true)
             {
+                readCts.CancelAfter(readTimeout);
+                n = await src.ReadAsync(buf, readCts.Token);
+                readCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                if (n <= 0) break;
                 await dst.WriteAsync(buf.AsMemory(0, n), ct);
                 done += n;
                 progress.Report(($"{label}: {Fmt.Bytes(done)}{(total > 0 ? " of " + Fmt.Bytes(total) : "")}", total > 0 ? (double)done / total : 0));
             }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (Exception ex) when (!ct.IsCancellationRequested && (ex is OperationCanceledException || readCts.IsCancellationRequested))
         {
-            throw new TimeoutException("The download timed out.");
+            throw new TimeoutException("The download timed out.", ex);
         }
     }
 

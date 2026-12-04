@@ -813,12 +813,13 @@ public class MainWindow : Window
         }
         else
         {
+            bool audioFallback = opts.Kind != MediaKind.Animation && info.AudioFallback != AudioFallbackKind.None;
             _state.Items.Add(new DownloadItem
             {
                 Url = info.Url, Title = fileName.Length > 0 ? fileName : info.Title, Uploader = info.Uploader, ThumbnailUrl = info.Thumbnail,
                 DurationSeconds = clip ? clipEnd - clipStart : info.Duration, ClipStart = clip ? clipStart : -1, ClipEnd = clip ? clipEnd : -1,
                 Options = opts.Clone(), Direct = info.IsDirectFile, TotalBytes = info.DirectSize, UseSignIn = info.NeedsSignIn,
-                AudioFallback = info.AudioFallback, SkipPremiumAudio = info.AudioFallback != AudioFallbackKind.None, FileName = fileName,
+                AudioFallback = audioFallback ? info.AudioFallback : AudioFallbackKind.None, SkipPremiumAudio = audioFallback, FileName = fileName,
             });
         }
         if (_nav.SelectedKey is "done" or "failed" or "subs") Navigate("all");

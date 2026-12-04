@@ -250,6 +250,7 @@ public class RowView : Border
         _bar.IsVisible = running;
         _statusIcon.IsVisible = !running;
         _status.Margin = new Thickness(running ? 10 : 0, 0, 0, 0);
+        var audioFallback = it.Options.Kind == MediaKind.Animation ? AudioFallbackKind.None : it.AudioFallback;
         if (running)
         {
             bool finishing = it.Phase == "processing";
@@ -276,7 +277,7 @@ public class RowView : Border
             {
                 ItemStatus.Queued => ("Waiting in line", "sub", Icons.Clock),
                 ItemStatus.Paused => ("Paused" + (it.Progress > 0 ? $" at {it.Progress * 100:0}%" : ""), "warn", Icons.Pause),
-                ItemStatus.Done when it.AudioFallback != AudioFallbackKind.None => (Lang.T("Downloaded  ·  {0}", Fmt.When(it.Added)) + "  ·  " + Lang.T("Public audio"), "warn", Icons.Alert),
+                ItemStatus.Done when audioFallback != AudioFallbackKind.None => (Lang.T("Downloaded  ·  {0}", Fmt.When(it.Added)) + "  ·  " + Lang.T("Public audio"), "warn", Icons.Alert),
                 ItemStatus.Done => ("Downloaded  ·  " + Fmt.When(it.Added), "good", Icons.Check),
                 ItemStatus.Canceled => ("Stopped", "sub", Icons.Close),
                 _ => ("Failed: " + it.Message, "bad", Icons.Alert),
@@ -287,7 +288,7 @@ public class RowView : Border
             _statusIcon.Data = icon;
         }
         bool details = it.Status == ItemStatus.Failed && it.Message.Length > 0;
-        var doneTip = it.Status == ItemStatus.Done ? it.AudioFallback switch
+        var doneTip = it.Status == ItemStatus.Done ? audioFallback switch
         {
             AudioFallbackKind.MissingJsRuntime => Lang.T(Engine.MissingJsRuntimeNote(fatal: false)),
             AudioFallbackKind.CookieReadFailed => Lang.T("Couldn't read browser sign-in — using public audio."),
