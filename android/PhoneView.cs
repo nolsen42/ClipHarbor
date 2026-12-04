@@ -86,7 +86,7 @@ public class PhoneView : Grid
         // Downloads
         _list.Source = _state.Items;
         _list.EmptyTitle = "Nothing downloaded yet";
-        _list.EmptyHint = "In YouTube, X, Reddit or another app, press Share and pick ClipHarbor. Or paste a link above.";
+        _list.EmptyHint = ShareHint;
         _list.ActionClicked += OnAction;
         _list.Opened += it => { if (it.Status == ItemStatus.Done && File.Exists(it.FilePath)) Platform.Open(it.FilePath); };
         // Long-press (or a right-click) on a finished download.
@@ -97,25 +97,154 @@ public class PhoneView : Grid
             if (e.HoldingState != HoldingState.Started) return;
             if ((e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(true)?.DataContext is DownloadItem it) ShowItemMenu(it);
         }, handledEventsToo: true);
-        _sheet.PointerPressed += (_, e) => { if (e.Source == _sheet) _sheet.IsVisible = false; };
+        _sheet.PointerPressed += (_, e) => { if (e.Source == _sheet) HideSheet(); };
 
+        // Phone: the link box on top, the downloads under it. Tablet in landscape: the link box and the
+        // choices for a link on the left, the downloads on the right (see Relayout).
         var top = new StackPanel { Children = { title, input, _banner } };
-        var dock = new DockPanel();
-        DockPanel.SetDock(top, Dock.Top);
-        dock.Children.Add(top);
-        dock.Children.Add(_list);
-        dock.Classes.Add("phoneback");
-        Children.Add(dock);
+        var hintText = Ui.Text(ShareHint, "sub");
+        hintText.TextWrapping = TextWrapping.Wrap;
+        hintText.VerticalAlignment = VerticalAlignment.Top;
+        _sideHint.Child = hintText;
+        _side.Children.AddRange(new Control[] { _sideHint, _inline });
+        Grid.SetRow(_side, 1);
+        _dock.Children.AddRange(new Control[] { top, _side, _list });
+        ArrangePanes();
+        Children.Add(_dock);
         Children.Add(_sheet);
 
-        _dock = dock;
         _list.Rebuild();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         timer.Tick += (_, _) => Tick();
         timer.Start();
     }
 
-    readonly DockPanel _dock = null!;
+    const string ShareHint = "In YouTube, X, Reddit or another app, press Share and pick ClipHarbor. Or paste a link above.";
+
+    enum Fit { Phone, Roomy, TwoPane }
+    Fit _fit = Fit.Phone;
+    Thickness _safe;
+    readonly Grid _dock = new() { RowDefinitions = new RowDefinitions("Auto,*") };
+    /// <summary>Two-pane only: under the link box, the open link's choices, or a hint when there's none.</summary>
+    readonly Panel _side = new();
+    readonly Border _inline = new() { IsVisible = false };
+    readonly Border _sideHint = new() { Classes = { "card" }, Margin = new Thickness(12, 4, 12, 0), Padding = new Thickness(16, 14), CornerRadius = new CornerRadius(12), VerticalAlignment = VerticalAlignment.Top };
+    /// <summary>The choices for the link being looked at, while they're open (in the sheet, or beside the list).</summary>
+    Border? _choices;
+    ScrollViewer? _choicesScroll;
+
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        Relayout();
+    }
+
+    /// <summary>Fits the screen to its width: a phone uses all of it; a wider screen (a tablet, a phone on its
+    /// side, a Chromebook) keeps the column readable and centered, with sheets as centered cards; a tablet in
+    /// landscape shows the link box and choices beside the downloads.</summary>
+    void Relayout()
+    {
+        double w = Bounds.Width - _safe.Left - _safe.Right, h = Bounds.Height - _safe.Top - _safe.Bottom;
+        if (w <= 0 || h <= 0) return;
+        var fit = w >= 900 && h >= 560 ? Fit.TwoPane : w >= 600 ? Fit.Roomy : Fit.Phone;
+        double cap = fit == Fit.TwoPane ? 1400 : fit == Fit.Roomy ? 760 : w;
+        double extra = Math.Max(0, Math.Floor((w - cap) / 2));
+        _dock.Margin = new Thickness(_safe.Left + extra, _safe.Top, _safe.Right + extra, _safe.Bottom);
+        if (fit != _fit) { _fit = fit; ArrangePanes(); }
+        PlaceChoices();
+        if (_sheet.Child is Border card && card != _choices) FitSheetCard(card, 460);
+    }
+
+    void ArrangePanes()
+    {
+        bool two = _fit == Fit.TwoPane;
+        _dock.ColumnDefinitions = new ColumnDefinitions(two ? "400,*" : "*");
+        Grid.SetRow(_list, two ? 0 : 1);
+        Grid.SetRowSpan(_list, two ? 2 : 1);
+        Grid.SetColumn(_list, two ? 1 : 0);
+        _list.Margin = two ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+        _side.IsVisible = two;
+        // The hint sits on the left in two panes; saying it again in the empty list would be too much.
+        _list.EmptyHint = two ? "" : ShareHint;
+    }
+
+    /// <summary>A sheet card: from the bottom edge on a phone, a centered card on a wider screen.</summary>
+    void FitSheetCard(Border card, double maxWidth)
+    {
+        bool phone = _fit == Fit.Phone;
+        card.CornerRadius = phone ? new CornerRadius(16, 16, 0, 0) : new CornerRadius(16);
+        card.VerticalAlignment = phone ? VerticalAlignment.Bottom : VerticalAlignment.Center;
+        card.HorizontalAlignment = phone ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+        card.MaxWidth = phone ? double.PositiveInfinity : maxWidth;
+        card.Width = phone ? double.NaN : maxWidth;
+        card.Margin = phone ? new Thickness(0) : new Thickness(24);
+    }
+
+    /// <summary>Puts the open choices where they belong for the current layout: beside the list in two panes, otherwise in the sheet.</summary>
+    void PlaceChoices()
+    {
+        var card = _choices;
+        if (card == null)
+        {
+            _inline.Child = null;
+            _inline.IsVisible = false;
+            _sideHint.IsVisible = true;
+            return;
+        }
+        if (_fit == Fit.TwoPane)
+        {
+            if (_sheet.Child == card) { _sheet.Child = null; _sheet.IsVisible = false; }
+            if (_inline.Child != card) _inline.Child = card;
+            card.CornerRadius = new CornerRadius(16);
+            card.VerticalAlignment = VerticalAlignment.Top;
+            card.HorizontalAlignment = HorizontalAlignment.Stretch;
+            card.MaxWidth = double.PositiveInfinity;
+            card.Width = double.NaN;
+            card.Margin = new Thickness(12, 4, 12, 12);
+            if (_choicesScroll != null) _choicesScroll.MaxHeight = double.PositiveInfinity;
+            _inline.IsVisible = true;
+            _sideHint.IsVisible = false;
+        }
+        else
+        {
+            if (_inline.Child == card) _inline.Child = null;
+            _inline.IsVisible = false;
+            _sideHint.IsVisible = true;
+            if (_choicesScroll != null) _choicesScroll.MaxHeight = 640;
+            FitSheetCard(card, 560);
+            if (_sheet.Child != card)
+            {
+                _sheet.Background = new SolidColorBrush(Color.FromArgb(110, 0, 0, 0));
+                _sheet.Child = card;
+                _sheet.IsVisible = true;
+            }
+        }
+    }
+
+    void CloseChoices()
+    {
+        if (_choices != null && _sheet.Child == _choices) _sheet.IsVisible = false;
+        _choices = null;
+        _choicesScroll = null;
+        PlaceChoices();
+    }
+
+    /// <summary>Closes the sheet (a tap outside it, Back); if it held the choices, they're closed too.</summary>
+    void HideSheet()
+    {
+        _sheet.IsVisible = false;
+        if (_choices != null && _sheet.Child == _choices) CloseChoices();
+    }
+
+    /// <summary>Shows a menu card in the sheet (closing the choices if they were there).</summary>
+    void SetSheet(Border card, double maxWidth)
+    {
+        if (_choices != null && _sheet.Child == _choices) { _choices = null; _choicesScroll = null; PlaceChoices(); }
+        FitSheetCard(card, maxWidth);
+        _sheet.Background = new SolidColorBrush(Color.FromArgb(110, 0, 0, 0));
+        _sheet.Child = card;
+        _sheet.IsVisible = true;
+    }
 
     /// <summary>Android draws apps under the status bar and the navigation bar; keep the content clear of them.</summary>
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -126,14 +255,18 @@ public class PhoneView : Grid
         var keyboard = top.InputPane;
         void Apply()
         {
-            var safe = insets.SafeAreaPadding;
-            _dock.Margin = safe;
+            var safe = _safe = insets.SafeAreaPadding;
+            Relayout();
             // The on-screen keyboard covers the bottom of the screen; lift the sheet above it.
             double kb = keyboard?.State == Avalonia.Controls.Platform.InputPaneState.Open ? keyboard.OccludedRect.Height : 0;
             _sheet.Padding = new Thickness(safe.Left, safe.Top, safe.Right, Math.Max(safe.Bottom, kb));
         }
         // Back closes an open sheet (choices or the download's menu) before it leaves the app.
-        top.BackRequested += (_, b) => { if (_sheet.IsVisible) { _sheet.IsVisible = false; b.Handled = true; } };
+        top.BackRequested += (_, b) =>
+        {
+            if (_sheet.IsVisible) { HideSheet(); b.Handled = true; }
+            else if (_choices != null) { CloseChoices(); b.Handled = true; }
+        };
         insets.SafeAreaChanged += (_, _) => Apply();
         if (keyboard != null) keyboard.StateChanged += (_, _) => Apply();
         Apply();
@@ -374,23 +507,27 @@ public class PhoneView : Grid
         cancel.VerticalContentAlignment = ok.VerticalContentAlignment = VerticalAlignment.Center;
         buttons.Children.AddRange(new Control[] { cancel, ok });
 
+        var scroll = new ScrollViewer { MaxHeight = 640 };
         var card = new Border
         {
-            Classes = { "card", "sheet" }, CornerRadius = new CornerRadius(16, 16, 0, 0), Padding = new Thickness(18, 18, 18, 22), VerticalAlignment = VerticalAlignment.Bottom,
-            Child = new ScrollViewer { MaxHeight = 640, Content = new StackPanel { Spacing = 14, Children =
+            Classes = { "card", "sheet" }, Padding = new Thickness(18, 18, 18, 22),
+            Child = scroll,
+        };
+        scroll.Content = new StackPanel { Spacing = 14, Children =
             {
                 head,
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20, Children = { video, audio, gif } },
                 quality, audioFormat, sourceAudio, gifSize, webp, limit, sizeNote, clipRow, clipNote,
                 Ui.Text("Saved in Download/ClipHarbor", "sub", "small"),
                 buttons,
-            } } },
-        };
+            } };
         card.Bind(Border.BackgroundProperty, card.GetResourceObservable("Surface"));
-        _sheet.Background = new SolidColorBrush(Color.FromArgb(110, 0, 0, 0));
-        _sheet.Child = card;
-        _sheet.IsVisible = true;
-        cancel.Click += (_, _) => _sheet.IsVisible = false;
+        if (_choices != null) CloseChoices(); // a newer link replaces the one that was open
+        if (_sheet.IsVisible) _sheet.IsVisible = false; // (a menu that was open)
+        _choices = card;
+        _choicesScroll = scroll;
+        PlaceChoices();
+        cancel.Click += (_, _) => { if (_choices == card) CloseChoices(); };
         ok.Click += (_, _) =>
         {
             // Part of the video: checked first, so a typo doesn't close the sheet.
@@ -420,7 +557,7 @@ public class PhoneView : Grid
             }
             _state.Settings.LastOptions = o.Clone();
             Queue(info, download, cs, ce);
-            _sheet.IsVisible = false;
+            if (_choices == card) CloseChoices();
         };
     }
 
@@ -550,17 +687,12 @@ public class PhoneView : Grid
         {
             var b = Ui.Button(text, icon);
             b.HorizontalAlignment = HorizontalAlignment.Stretch; b.HorizontalContentAlignment = HorizontalAlignment.Left; b.MinHeight = 48;
-            b.Click += (_, _) => { _sheet.IsVisible = false; act(); };
+            b.Click += (_, _) => { HideSheet(); act(); };
             panel.Children.Add(b);
         }
-        var card = new Border
-        {
-            CornerRadius = new CornerRadius(16, 16, 0, 0), Padding = new Thickness(14, 18, 14, 22), VerticalAlignment = VerticalAlignment.Bottom, Child = panel,
-        };
+        var card = new Border { Padding = new Thickness(14, 18, 14, 22), Child = panel };
         card.Bind(Border.BackgroundProperty, card.GetResourceObservable("Surface"));
-        _sheet.Background = new SolidColorBrush(Color.FromArgb(110, 0, 0, 0));
-        _sheet.Child = card;
-        _sheet.IsVisible = true;
+        SetSheet(card, 460);
     }
 
     /// <summary>A new list entry that converts a finished download (GIF, or a smaller copy).</summary>

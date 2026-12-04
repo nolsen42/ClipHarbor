@@ -179,6 +179,13 @@ public class RowView : Border
             _thumb = new Thumbs.View(88, 50);
             _bar.Width = 90; _bar.MinWidth = 0; // (the theme's 200 minimum would push the status text away)
             _folder.IsVisible = false;
+            // On a tablet (or a phone on its side) the row has room for the desktop's picture and progress bar.
+            SizeChanged += (_, e) =>
+            {
+                bool roomy = e.NewSize.Width >= 560;
+                _thumb.Width = roomy ? 110 : 88; _thumb.Height = roomy ? 62 : 50;
+                _bar.Width = roomy ? 220 : 90;
+            };
         }
 
         var statusRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*"), Margin = new Thickness(0, 4, 0, 0) };
