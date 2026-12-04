@@ -124,6 +124,9 @@ public class PhoneView : Grid
     enum Fit { Phone, Roomy, TwoPane }
     Fit _fit = Fit.Phone;
     Thickness _safe;
+    /// <summary>How much of this view the on-screen keyboard covers, and the height left for content.</summary>
+    double _kb, _h;
+    Avalonia.Controls.Platform.IInputPane? _keyboard;
     readonly Grid _dock = new() { RowDefinitions = new RowDefinitions("Auto,*") };
     /// <summary>Two-pane only: under the link box, the open link's choices, or a hint when there's none.</summary>
     readonly Panel _side = new();
@@ -146,14 +149,35 @@ public class PhoneView : Grid
     {
         double w = Bounds.Width - _safe.Left - _safe.Right, h = Bounds.Height - _safe.Top - _safe.Bottom;
         if (w <= 0 || h <= 0) return;
-        var fit = w >= 900 && h >= 560 ? Fit.TwoPane : w >= 600 ? Fit.Roomy : Fit.Phone;
+        _h = h;
+        // The on-screen keyboard covers the bottom of the screen; the sheet (and the choices beside the list)
+        // end above it. Only the part over this view counts: if the app was resized to end above the
+        // keyboard, nothing is covered.
+        _kb = 0;
+        if (_keyboard?.State == Avalonia.Controls.Platform.InputPaneState.Open)
+        {
+            var r = _keyboard.OccludedRect;
+            _kb = Math.Max(0, Math.Min(r.Height, Bounds.Height - r.Top));
+        }
+        _sheet.Padding = new Thickness(_safe.Left, _safe.Top, _safe.Right, Math.Max(_safe.Bottom, _kb));
+        // Typing in the choices beside the list opens the keyboard, which can make the screen shorter
+        // (the app is resized above it). Leaving two panes then would move the box being typed in, which
+        // drops its focus and closes the keyboard, and the layout would bounce back and forth.
+        bool keepTwo = _fit == Fit.TwoPane && w >= 900 && (_kb > 0 || FocusInChoices());
+        var fit = w >= 900 && (h >= 560 || keepTwo) ? Fit.TwoPane : w >= 600 ? Fit.Roomy : Fit.Phone;
         double cap = fit == Fit.TwoPane ? 1400 : fit == Fit.Roomy ? 760 : w;
         double extra = Math.Max(0, Math.Floor((w - cap) / 2));
-        _dock.Margin = new Thickness(_safe.Left + extra, _safe.Top, _safe.Right + extra, _safe.Bottom);
+        // In two panes the choices are typed in beside the list, so they end above the keyboard (and scroll).
+        double bottom = fit == Fit.TwoPane ? Math.Max(_safe.Bottom, _kb) : _safe.Bottom;
+        _dock.Margin = new Thickness(_safe.Left + extra, _safe.Top, _safe.Right + extra, bottom);
         if (fit != _fit) { _fit = fit; ArrangePanes(); }
         PlaceChoices();
         if (_sheet.Child is Border card && card != _choices) FitSheetCard(card, 460);
     }
+
+    bool FocusInChoices() =>
+        _choices != null && TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is Visual v
+        && (v == _choices || _choices.IsVisualAncestorOf(v));
 
     void ArrangePanes()
     {
@@ -174,10 +198,12 @@ public class PhoneView : Grid
         bool phone = _fit == Fit.Phone;
         card.CornerRadius = phone ? new CornerRadius(16, 16, 0, 0) : new CornerRadius(16);
         card.VerticalAlignment = phone ? VerticalAlignment.Bottom : VerticalAlignment.Center;
-        card.HorizontalAlignment = phone ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+        // Stretched up to a most width (and centered there), so it never overflows a screen just over 600 wide.
+        card.HorizontalAlignment = HorizontalAlignment.Stretch;
         card.MaxWidth = phone ? double.PositiveInfinity : maxWidth;
-        card.Width = phone ? double.NaN : maxWidth;
-        card.Margin = phone ? new Thickness(0) : new Thickness(24);
+        card.Width = double.NaN;
+        // A phone on its side is short: keep the card's top and bottom gaps small there.
+        card.Margin = phone ? new Thickness(0) : new Thickness(24, _h > 0 && _h < 520 ? 8 : 24);
     }
 
     /// <summary>Puts the open choices where they belong for the current layout: beside the list in two panes, otherwise in the sheet.</summary>
@@ -210,6 +236,9 @@ public class PhoneView : Grid
             if (_inline.Child == card) _inline.Child = null;
             _inline.IsVisible = false;
             _sideHint.IsVisible = true;
+            // A menu opened beside the choices stays open (after turning the tablet); the choices
+            // come into the sheet when it closes.
+            if (_sheet.IsVisible && _sheet.Child is { } other && other != card) return;
             if (_choicesScroll != null) _choicesScroll.MaxHeight = 640;
             FitSheetCard(card, 560);
             if (_sheet.Child != card)
@@ -223,7 +252,7 @@ public class PhoneView : Grid
 
     void CloseChoices()
     {
-        if (_choices != null && _sheet.Child == _choices) _sheet.IsVisible = false;
+        if (_choices != null && _sheet.Child == _choices) { _sheet.IsVisible = false; _sheet.Child = null; }
         _choices = null;
         _choicesScroll = null;
         PlaceChoices();
@@ -233,7 +262,10 @@ public class PhoneView : Grid
     void HideSheet()
     {
         _sheet.IsVisible = false;
-        if (_choices != null && _sheet.Child == _choices) CloseChoices();
+        if (_choices != null && _sheet.Child == _choices) { CloseChoices(); return; }
+        _sheet.Child = null;
+        // Choices waiting behind the menu come back, unless the menu's button opened another menu.
+        if (_choices != null) Dispatcher.UIThread.Post(PlaceChoices);
     }
 
     /// <summary>Shows a menu card in the sheet (closing the choices if they were there).</summary>
@@ -252,14 +284,11 @@ public class PhoneView : Grid
         base.OnAttachedToVisualTree(e);
         var top = TopLevel.GetTopLevel(this);
         if (top?.InsetsManager is not { } insets) return;
-        var keyboard = top.InputPane;
+        var keyboard = _keyboard = top.InputPane;
         void Apply()
         {
-            var safe = _safe = insets.SafeAreaPadding;
+            _safe = insets.SafeAreaPadding;
             Relayout();
-            // The on-screen keyboard covers the bottom of the screen; lift the sheet above it.
-            double kb = keyboard?.State == Avalonia.Controls.Platform.InputPaneState.Open ? keyboard.OccludedRect.Height : 0;
-            _sheet.Padding = new Thickness(safe.Left, safe.Top, safe.Right, Math.Max(safe.Bottom, kb));
         }
         // Back closes an open sheet (choices or the download's menu) before it leaves the app.
         top.BackRequested += (_, b) =>
@@ -690,7 +719,8 @@ public class PhoneView : Grid
             b.Click += (_, _) => { HideSheet(); act(); };
             panel.Children.Add(b);
         }
-        var card = new Border { Padding = new Thickness(14, 18, 14, 22), Child = panel };
+        // Scrolls when the screen is too short for all the buttons (a phone on its side).
+        var card = new Border { Padding = new Thickness(14, 18, 14, 22), Child = new ScrollViewer { Content = panel } };
         card.Bind(Border.BackgroundProperty, card.GetResourceObservable("Surface"));
         SetSheet(card, 460);
     }

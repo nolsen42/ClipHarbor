@@ -431,10 +431,15 @@ public class MainWindow : Window
         _bannerClose.Click += (_, _) =>
         {
             if (_waitingForEngine) _incoming.Clear();
-            if (_failuresBanner) _linkFailures.Clear(); // closing the list of unread links means they're dealt with
+            // Closing the list of unread links, or the "install the engine" message, means they're dealt with.
+            bool closingWaiting = _failuresBanner || _setupBanner || _waitingForEngine;
+            if (_failuresBanner) _linkFailures.Clear();
+            if (_setupBanner || _waitingForEngine) _pendingEngineResume = null;
             _batchCts?.Cancel(); _analyzeCts?.Cancel(); _updateCts?.Cancel();
             _showQuietUpdate = _restartAfterQuietUpdate = false;
             HideBanner();
+            // Another message was covering them: they come back, so links are never dropped unseen.
+            if (!closingWaiting && _batchCts == null) ShowWaitingBanners();
         };
         var bannerContent = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { _bannerText, _bannerBar } };
         var bannerDock = new DockPanel();
@@ -471,12 +476,14 @@ public class MainWindow : Window
 
     /// <summary>Whether the banner is the "install the engine" one (its text is translated, so it can't be recognized by it).</summary>
     bool _setupBanner;
+
+    /// <summary>Links waiting for the engine. Covering their message with another one doesn't drop them:
+    /// only ✕ on that message or reading them does.</summary>
     Func<Task>? _pendingEngineResume;
 
     void HideBanner()
     {
         _setupBanner = _waitingForEngine = _failuresBanner = false;
-        _pendingEngineResume = null;
         _bannerBar.IsVisible = false;
         _bannerBar.IsIndeterminate = false;
         _bannerBar.Classes.Set("finishing", false);
@@ -487,7 +494,6 @@ public class MainWindow : Window
     void ShowBanner(string text, string? button, Action? action, bool warn = false)
     {
         _setupBanner = _waitingForEngine = _failuresBanner = false;
-        _pendingEngineResume = null;
         _bannerBar.IsVisible = false;
         _bannerBar.IsIndeterminate = false;
         _bannerBar.Classes.Set("finishing", false);
@@ -503,7 +509,6 @@ public class MainWindow : Window
     void ShowBannerProgress(string text, double frac, bool indeterminate = false)
     {
         _setupBanner = _failuresBanner = false;
-        _pendingEngineResume = null;
         _banner.Classes.Set("warn", false);
         _bannerBtn.IsVisible = false;
         _bannerAction = null;
@@ -704,50 +709,70 @@ public class MainWindow : Window
             if (!await Dialog.Ask(this, "Links that couldn't be read", Lang.Keep(text), "Try them again", "Close")) return;
             foreach (var f in failed) _linkFailures.Remove(f);
             HideBanner();
-            // Each batch keeps the choices it was pasted with.
-            foreach (var g in failed.GroupBy(f => f.preset))
-                await AddBatch(g.Select(f => f.url).ToList(), g.Key);
+            // One batch, so ✕ stops all of them; each link keeps the choices it was pasted with.
+            await AddBatch(failed.Select(f => (f.url, f.preset)).ToList());
         }, true);
         _failuresBanner = true;
     }
 
-    async Task AddBatch(List<string> urls, DownloadOptions preset)
+    Task AddBatch(List<string> urls, DownloadOptions preset)
+    {
+        var p = preset.Clone();
+        return AddBatch(urls.Select(u => (u, p)).ToList());
+    }
+
+    /// <summary>Brings back what's still waiting on the user after another message was closed or replaced:
+    /// links waiting for the engine first, then links that couldn't be read.</summary>
+    void ShowWaitingBanners()
+    {
+        if (_quitting || _installingEngine) return;
+        if (_pendingEngineResume != null && !Engine.HasEngine) ShowMissingEngineBanner(_pendingEngineResume);
+        else if (_linkFailures.Count > 0) ShowFailuresBanner();
+    }
+
+    async Task AddBatch(List<(string url, DownloadOptions preset)> links)
     {
         await _linkGate.WaitAsync();
-        try { await AddBatchCore(urls, preset); }
+        try { await AddBatchCore(links); }
         finally { _linkGate.Release(); }
     }
 
-    /// <summary>Several links with the same choices, one after another. ✕ on the banner stops all of them,
+    /// <summary>Several links, one after another, each with its own choices. ✕ on the banner stops all of them,
     /// and the links that couldn't be read are listed at the end (not just the last one's error).</summary>
-    async Task AddBatchCore(List<string> urls, DownloadOptions preset)
+    async Task AddBatchCore(List<(string url, DownloadOptions preset)> links)
     {
-        var batch = _batchCts = new CancellationTokenSource();
-        int added = 0;
-        for (int i = 0; i < urls.Count && !batch.IsCancellationRequested; i++)
+        using var batch = _batchCts = new CancellationTokenSource();
+        try
         {
-            var why = await AnalyzeAndQueue(urls[i], preset, quiet: true, Lang.T("Looking at link {0} of {1}…", i + 1, urls.Count), batch.Token);
-            if (why == EngineMissing)
+            int added = 0;
+            for (int i = 0; i < links.Count && !batch.IsCancellationRequested; i++)
             {
-                // Keep all unprocessed links and the batch's chosen preset so installing/fixing the engine resumes them.
-                var remaining = urls.GetRange(i, urls.Count - i);
-                var batchPreset = preset.Clone();
-                if (_batchCts == batch) _batchCts = null;
-                ShowMissingEngineBanner(() => AddBatch(remaining, batchPreset));
+                var (url, preset) = links[i];
+                var why = await AnalyzeAndQueue(url, preset, quiet: true, Lang.T("Looking at link {0} of {1}…", i + 1, links.Count), batch.Token);
+                if (why == EngineMissing)
+                {
+                    // Keep all unprocessed links with their choices so installing/fixing the engine resumes them.
+                    var remaining = links.GetRange(i, links.Count - i);
+                    WaitForEngine(() => AddBatch(remaining));
+                    return;
+                }
+                if (why != null) _linkFailures.Add((url, why, preset));
+                else if (!batch.IsCancellationRequested) added++;
+            }
+            if (batch.IsCancellationRequested)
+            {
+                if (_setupBanner) return;
+                if (_linkFailures.Count > 0) ShowFailuresBanner();
+                else ShowBanner(Lang.T("Stopped. {0} of {1} links were added.", added, links.Count), null, null);
                 return;
             }
-            if (why != null) _linkFailures.Add((urls[i], why, preset));
-            else if (!batch.IsCancellationRequested) added++;
-        }
-        if (_batchCts == batch) _batchCts = null;
-        if (batch.IsCancellationRequested)
-        {
-            if (_setupBanner) return;
             if (_linkFailures.Count > 0) ShowFailuresBanner();
-            else ShowBanner(Lang.T("Stopped. {0} of {1} links were added.", added, urls.Count), null, null);
-            return;
+            else if (!_banner.IsVisible) ShowWaitingBanners();
         }
-        ShowFailuresBanner();
+        finally
+        {
+            if (_batchCts == batch) _batchCts = null;
+        }
     }
 
     /// <summary>Reads a link and adds it to the list, after any link or batch already being read.</summary>
@@ -778,7 +803,7 @@ public class MainWindow : Window
             {
                 if (counter != null) return EngineMissing;
                 var savedPreset = preset?.Clone();
-                ShowMissingEngineBanner(() => AnalyzeAndQueue(
+                WaitForEngine(() => AnalyzeAndQueue(
                     url,
                     savedPreset ?? (_state.Settings.SmartMode ? _state.Settings.SmartOptions : null),
                     savedPreset != null ? quiet : _state.Settings.SmartMode));
@@ -820,13 +845,15 @@ public class MainWindow : Window
                 _state.Settings.LastOptions = opts.Clone();
             }
             Queue(info, opts, entries, fileName: fileName, clipStart: clipStart, clipEnd: clipEnd);
-            // A batch's unread links stay in view after a single link that came in afterwards.
-            if (counter == null && _linkFailures.Count > 0) ShowFailuresBanner();
             return null;
         }
         finally
         {
             if (_analyzeCts == cts) _analyzeCts = null;
+            // Links waiting for the engine, or a batch's unread links, come back into view after a single link
+            // that came in afterwards, however it ended (added, choices canceled, stopped with ✕),
+            // unless another message is showing.
+            if (counter == null && !_banner.IsVisible) ShowWaitingBanners();
         }
     }
 
@@ -868,6 +895,7 @@ public class MainWindow : Window
 
     async Task InstallEngine(Func<Task>? resumeAfter)
     {
+        resumeAfter ??= _pendingEngineResume;
         if (Engine.MissingCustomEngine) { ShowMissingEngineBanner(resumeAfter); return; }
         if (_installingEngine) return;
         _installingEngine = true;
@@ -891,6 +919,7 @@ public class MainWindow : Window
             else
                 ShowBanner("Download engine installed. You're all set.", null, null);
             _ = RefreshFooter();
+            resumeAfter = Chain(resumeAfter, TakeResumeAfterInstall());
             if (resumeAfter != null) await resumeAfter();
             if (_incoming.Count > 0 && !_quitting && !_waitingForEngine) await EnsureIncomingDraining();
             if (denoErr != null && !_banner.IsVisible)
@@ -900,6 +929,7 @@ public class MainWindow : Window
         {
             active = false;
             _installingEngine = false;
+            resumeAfter = Chain(resumeAfter, TakeResumeAfterInstall());
             ShowBanner("Couldn't install the engine: " + ex.Message, "Try again", () => _ = InstallEngine(resumeAfter), true);
             _setupBanner = true;
             _pendingEngineResume = resumeAfter;
@@ -945,6 +975,8 @@ public class MainWindow : Window
             _installingEngine = false;
             ShowBanner("Couldn't install the YouTube helper: " + ex.Message, "Try again", () => _ = InstallDeno(), true);
         }
+        // Links that found no engine meanwhile (it was removed while Deno installed) aren't forgotten.
+        if (TakeResumeAfterInstall() is { } waiting) WaitForEngine(waiting);
         if (_incoming.Count > 0 && !_quitting && !_waitingForEngine) await EnsureIncomingDraining();
     }
 
@@ -964,8 +996,35 @@ public class MainWindow : Window
         _setupBanner = true;
     }
 
+    /// <summary>Links that found no engine while it was being installed; they're read once it's in.</summary>
+    Func<Task>? _resumeAfterInstall;
+
+    Func<Task>? TakeResumeAfterInstall()
+    {
+        var r = _resumeAfterInstall;
+        _resumeAfterInstall = null;
+        return r;
+    }
+
+    static Func<Task>? Chain(Func<Task>? first, Func<Task>? then) =>
+        first == null ? then : then == null ? first : async () => { await first(); await then(); };
+
+    /// <summary>A link or batch found no engine: it's read again once the engine is in, together with any
+    /// others already waiting (they queue up rather than replace each other).</summary>
+    void WaitForEngine(Func<Task> resume)
+    {
+        if (_installingEngine)
+        {
+            // Don't cover the install's progress: these links wait for it to finish.
+            _resumeAfterInstall = Chain(_resumeAfterInstall, resume);
+            return;
+        }
+        ShowMissingEngineBanner(Chain(_pendingEngineResume, resume));
+    }
+
     void ShowMissingEngineBanner(Func<Task>? resumeAfter)
     {
+        resumeAfter ??= _pendingEngineResume; // never forget links already waiting
         if (Engine.MissingCustomEngine)
         {
             ShowBanner("The custom download engine file wasn't found. Fix or clear its path in Settings.",
@@ -1089,7 +1148,8 @@ public class MainWindow : Window
             resume = _pendingEngineResume;
             wasWaiting = _waitingForEngine;
             if (_banner.IsVisible && _setupBanner) HideBanner();
-            else { _setupBanner = _waitingForEngine = false; _pendingEngineResume = null; }
+            _setupBanner = _waitingForEngine = false;
+            _pendingEngineResume = null;
         }
         if (!Engine.HasEngine && (!_banner.IsVisible || _setupBanner))
             ShowMissingEngineBanner(_pendingEngineResume);

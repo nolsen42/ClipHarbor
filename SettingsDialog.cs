@@ -203,6 +203,7 @@ public class SettingsDialog : Dialog
         _enginePath.TextChanged += (_, _) => RefreshEngine();
         _ffPath.TextChanged += (_, _) => RefreshEngine();
         _install.Click += async (_, _) => await Install();
+        _addDeno.IsVisible = false; // RefreshEngine shows it once Deno/Node are known to be missing
         _addDeno.Click += async (_, _) => await Install(denoOnly: true);
         _update.Click += async (_, _) => await UpdateEngine();
 
@@ -319,8 +320,15 @@ public class SettingsDialog : Dialog
         UpdateDenoHint();
         if (_busyEngine) return;
         int seq = ++_engineRefreshSeq;
-        // Looking for Deno/Node runs programs, so it happens off the UI thread.
-        try { await Engine.EnsureJsRuntimesAsync(); } catch { }
+        // Looking for Deno/Node runs programs, so it happens off the UI thread. Until it answers, the buttons
+        // can't be trusted (Add YouTube helper might install Deno that's already there), so they wait too.
+        var probe = Engine.EnsureJsRuntimesAsync();
+        if (!probe.IsCompleted)
+        {
+            _install.IsEnabled = _update.IsEnabled = _addDeno.IsEnabled = false;
+            if (string.IsNullOrEmpty(_engineStatus.Text)) _engineStatus.Text = "Checking…";
+        }
+        try { await probe; } catch { }
         if (seq != _engineRefreshSeq || _busyEngine) return;
         UpdateDenoHint();
         var enginePath = LiveEnginePath;

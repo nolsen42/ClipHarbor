@@ -229,13 +229,18 @@ public static class Engine
     public static async Task EnsureJsRuntimesAsync(CancellationToken ct = default)
     {
         if (Runner != null) return;
-        Task probe;
-        lock (ToolLock)
+        // A search that was running when the tools were forgotten throws its answer away, so wait again
+        // until a search of the current generation has answered.
+        while (true)
         {
-            if (DateTime.UtcNow - _jsFound < TimeSpan.FromSeconds(5)) return;
-            probe = StartJsProbeLocked();
+            Task probe;
+            lock (ToolLock)
+            {
+                if (DateTime.UtcNow - _jsFound < TimeSpan.FromSeconds(5)) return;
+                probe = StartJsProbeLocked();
+            }
+            await probe.WaitAsync(ct);
         }
-        await probe.WaitAsync(ct);
     }
 
     /// <summary>Verifies a Deno (>= 2.3) or Node.js (>= 22.0) binary can actually run and meets yt-dlp's
