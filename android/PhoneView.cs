@@ -154,16 +154,17 @@ public class PhoneView : Grid
         // end above it. Only the part over this view counts: if the app was resized to end above the
         // keyboard, nothing is covered.
         _kb = 0;
-        if (_keyboard?.State == Avalonia.Controls.Platform.InputPaneState.Open)
+        bool kbOpen = _keyboard?.State == Avalonia.Controls.Platform.InputPaneState.Open;
+        if (kbOpen)
         {
-            var r = _keyboard.OccludedRect;
+            var r = _keyboard!.OccludedRect;
             _kb = Math.Max(0, Math.Min(r.Height, Bounds.Height - r.Top));
         }
         _sheet.Padding = new Thickness(_safe.Left, _safe.Top, _safe.Right, Math.Max(_safe.Bottom, _kb));
-        // Typing in the choices beside the list opens the keyboard, which can make the screen shorter
-        // (the app is resized above it). Leaving two panes then would move the box being typed in, which
-        // drops its focus and closes the keyboard, and the layout would bounce back and forth.
-        bool keepTwo = _fit == Fit.TwoPane && w >= 900 && (_kb > 0 || FocusInChoices());
+        // Typing in the link box or choices opens the keyboard, which can make the screen shorter
+        // (the app is resized above it, so _kb can be 0). Leaving two panes then would jump the layout
+        // or move the box being typed in, dropping focus and closing the keyboard.
+        bool keepTwo = _fit == Fit.TwoPane && w >= 900 && (kbOpen || _link.IsFocused || FocusInChoices());
         var fit = w >= 900 && (h >= 560 || keepTwo) ? Fit.TwoPane : w >= 600 ? Fit.Roomy : Fit.Phone;
         double cap = fit == Fit.TwoPane ? 1400 : fit == Fit.Roomy ? 760 : w;
         double extra = Math.Max(0, Math.Floor((w - cap) / 2));
