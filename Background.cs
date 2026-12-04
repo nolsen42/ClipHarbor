@@ -35,6 +35,37 @@ public static class SingleInstance
     }
 
     static string LockPath => Path.Combine(Platform.DataDir, $".instance-{SanitizedUser}.lock");
+    /// <summary>Written (with the pid) by the copy holding the lock once it starts quitting, so a new launch
+    /// knows to wait for it rather than give up. The lock file itself can't be read while it's held.</summary>
+    static string QuittingPath => Path.Combine(Platform.DataDir, $".instance-{SanitizedUser}.quitting");
+    const int QuittingWaitMs = 120_000;
+
+    static void MarkQuitting()
+    {
+        try { File.WriteAllText(QuittingPath, Environment.ProcessId.ToString()); } catch { }
+    }
+
+    static void ClearQuitting(bool onlyIfOurs)
+    {
+        try
+        {
+            if (onlyIfOurs && (!File.Exists(QuittingPath) || File.ReadAllText(QuittingPath).Trim() != Environment.ProcessId.ToString())) return;
+            File.Delete(QuittingPath);
+        }
+        catch { }
+    }
+
+    /// <summary>True when the copy holding the lock said it's quitting and is still running.</summary>
+    static bool HolderIsQuitting()
+    {
+        try
+        {
+            if (!int.TryParse(File.ReadAllText(QuittingPath).Trim(), out var pid) || pid == Environment.ProcessId) return false;
+            using var p = System.Diagnostics.Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch { return false; }
+    }
 
     static string FormatPipeName(string suffix)
     {
@@ -110,6 +141,7 @@ public static class SingleInstance
             Release();
             return false;
         }
+        ClearQuitting(onlyIfOurs: false); // left by a copy that has gone now that we hold the lock
         StartServer();
         return true;
     }
@@ -126,7 +158,8 @@ public static class SingleInstance
             return !(TryHandOff(list) || (LegacyPipeName is { } legacy && TryHandOffTo(legacy, list, 400)));
 
         // Another copy holds the lock — it may still be starting up and hasn't bound its pipe yet.
-        var deadline = Environment.TickCount64 + waitMs;
+        var start = Environment.TickCount64;
+        var deadline = start + waitMs;
         while (true)
         {
             if (TryHandOff(list, 250)) return false;
@@ -134,7 +167,13 @@ public static class SingleInstance
             if (retry == LockResult.Acquired) return FinishAcquire(list);
             if (retry == LockResult.Unavailable)
                 return !(TryHandOff(list) || (LegacyPipeName is { } legacy && TryHandOffTo(legacy, list, 400)));
-            if (Environment.TickCount64 >= deadline) return false;
+            if (Environment.TickCount64 >= deadline)
+            {
+                // A copy that's shutting down (finishing downloads' cleanup, a slow disk) can take longer than
+                // the usual wait; give it more time instead of exiting without showing anything.
+                if (Environment.TickCount64 - start < QuittingWaitMs && HolderIsQuitting()) deadline = Math.Min(start + QuittingWaitMs, Environment.TickCount64 + 1000);
+                else return false;
+            }
             Thread.Sleep(100);
         }
     }
@@ -178,6 +217,7 @@ public static class SingleInstance
         CancellationTokenSource? cts;
         lock (Sync)
         {
+            if (_lock != null && _listenCts != null) MarkQuitting();
             cts = _listenCts;
             _listenCts = null;
             _onMessage = null;
@@ -197,6 +237,7 @@ public static class SingleInstance
             _lock = null;
         }
         try { fs?.Dispose(); } catch { }
+        if (fs != null) ClearQuitting(onlyIfOurs: true);
     }
 
     static void StartServer()

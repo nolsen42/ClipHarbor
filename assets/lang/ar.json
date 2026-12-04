@@ -443,5 +443,10 @@
   "The download engine isn't installed. Open Settings → Engine & About to install it.": "محرّك التنزيل غير مثبّت. افتح الإعدادات ← المحرّك وحول لتثبيته.",
   "The custom download engine file wasn't found. Fix or clear its path in Settings.": "لم يُعثر على ملف محرّك التنزيل المخصّص. أصلح مساره أو امسحه في الإعدادات.",
   "Custom engine file not found": "ملف المحرّك المخصّص غير موجود",
-  "custom engine not found (Settings)": "المحرّك المخصّص غير موجود (الإعدادات)"
+  "custom engine not found (Settings)": "المحرّك المخصّص غير موجود (الإعدادات)",
+  "1 link couldn't be read.": "تعذّرت قراءة رابط واحد.",
+  "{0} links couldn't be read.": "تعذّرت قراءة {0} روابط.",
+  "Remove subscription": "إزالة الاشتراك",
+  "Stop following “{0}”? Videos already downloaded stay where they are.": "هل تريد إلغاء متابعة «{0}»؟ تبقى الفيديوهات التي نُزّلت في مكانها.",
+  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "هل تريد إلغاء متابعة {0} اشتراكات؟ تبقى الفيديوهات التي نُزّلت في مكانها."
 }

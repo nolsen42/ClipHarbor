@@ -482,7 +482,8 @@ public class PhoneView : Grid
                         return;
                     }
                 }
-                Engine.CleanupRedownloadStage(it);
+                if (_running.TryGetValue(it.Id, out var c)) c.Cancel();
+                else Engine.CleanupRedownloadStage(it);
                 _state.Items.Remove(it);
                 Changed();
             }),
@@ -582,8 +583,9 @@ public class PhoneView : Grid
         if (a == RowAction.Details) { ShowFailure(it); return; }
         if (a == RowAction.Remove)
         {
+            // A running download may still be writing to its staging folder; Start's finish handler cleans it once stopped.
             if (_running.TryGetValue(it.Id, out var c)) c.Cancel();
-            Engine.CleanupRedownloadStage(it);
+            else Engine.CleanupRedownloadStage(it);
             _state.Items.Remove(it);
         }
         else if (a == RowAction.Primary)
@@ -639,6 +641,12 @@ public class PhoneView : Grid
             Dispatcher.UIThread.Post(() =>
             {
                 if (_running.GetValueOrDefault(it.Id) == cts) _running.Remove(it.Id);
+                if (!_state.Items.Contains(it))
+                {
+                    _ = Task.Run(() => Engine.CleanupRedownloadStage(it));
+                    Changed();
+                    return;
+                }
                 if (canceled) { if (it.Status == ItemStatus.Downloading) it.Status = ItemStatus.Paused; }
                 else if (error != null)
                 {

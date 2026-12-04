@@ -88,7 +88,7 @@ public class SubscriptionsView : DockPanel
         {
             if ((e.Key == Key.Delete || (Platform.IsMac && e.Key == Key.Back)) && _list.SelectedItems?.Count > 0)
             {
-                RemoveSelected();
+                _ = RemoveSelected();
                 e.Handled = true;
             }
         };
@@ -102,7 +102,7 @@ public class SubscriptionsView : DockPanel
         _check.Click += async (_, _) => await CheckAll(manual: true);
         _toggle.Click += (_, _) => ToggleSelected();
         _edit.Click += async (_, _) => await EditChoices();
-        _remove.Click += (_, _) => RemoveSelected();
+        _remove.Click += (_, _) => _ = RemoveSelected();
         UpdateButtons();
     }
 
@@ -146,7 +146,7 @@ public class SubscriptionsView : DockPanel
         if (sel.Any(s => s.Enabled)) Add("Pause", () => SetEnabled(sel, false));
         if (sel.Any(s => !s.Enabled)) Add("Resume", () => SetEnabled(sel, true));
         Sep();
-        Add("Remove", RemoveSelected);
+        Add("Remove", () => _ = RemoveSelected());
         return m;
     }
 
@@ -238,10 +238,19 @@ public class SubscriptionsView : DockPanel
         if (await d.ShowDialog<bool?>(_main) == true) { s.Options = d.Result.Clone(); _main.Changed(); Rebuild(); }
     }
 
-    void RemoveSelected()
+    bool _askingRemove;
+
+    async Task RemoveSelected()
     {
         var sel = Selected.ToList();
-        if (sel.Count == 0) return;
+        if (sel.Count == 0 || _askingRemove) return;
+        var question = sel.Count == 1
+            ? $"Stop following “{sel[0].Name}”? Videos already downloaded stay where they are."
+            : $"Stop following {sel.Count} subscriptions? Videos already downloaded stay where they are.";
+        _askingRemove = true;
+        try { if (!await Dialog.Ask(_main, "Remove subscription", question, "Remove", "Cancel")) return; }
+        finally { _askingRemove = false; }
+        sel = sel.Where(_state.Subscriptions.Contains).ToList();
         foreach (var s in sel) _state.Subscriptions.Remove(s);
         _main.Changed(); Rebuild();
     }

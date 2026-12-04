@@ -443,5 +443,10 @@
   "The download engine isn't installed. Open Settings → Engine & About to install it.": "El motor de descarga no está instalado. Abre Ajustes → Motor y Acerca de para instalarlo.",
   "The custom download engine file wasn't found. Fix or clear its path in Settings.": "No se encontró el archivo personalizado del motor de descarga. Corrige o borra su ruta en Ajustes.",
   "Custom engine file not found": "Archivo del motor personalizado no encontrado",
-  "custom engine not found (Settings)": "motor personalizado no encontrado (Ajustes)"
+  "custom engine not found (Settings)": "motor personalizado no encontrado (Ajustes)",
+  "1 link couldn't be read.": "No se pudo leer 1 enlace.",
+  "{0} links couldn't be read.": "No se pudieron leer {0} enlaces.",
+  "Remove subscription": "Quitar suscripción",
+  "Stop following “{0}”? Videos already downloaded stay where they are.": "¿Dejar de seguir «{0}»? Los videos ya descargados se quedan donde están.",
+  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "¿Dejar de seguir {0} suscripciones? Los videos ya descargados se quedan donde están."
 }

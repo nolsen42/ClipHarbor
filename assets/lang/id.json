@@ -443,5 +443,10 @@
   "The download engine isn't installed. Open Settings → Engine & About to install it.": "Mesin unduhan belum terpasang. Buka Pengaturan → Mesin & Tentang untuk memasangnya.",
   "The custom download engine file wasn't found. Fix or clear its path in Settings.": "File mesin unduhan khusus tidak ditemukan. Perbaiki atau kosongkan jalurnya di Pengaturan.",
   "Custom engine file not found": "File mesin khusus tidak ditemukan",
-  "custom engine not found (Settings)": "mesin khusus tidak ditemukan (Pengaturan)"
+  "custom engine not found (Settings)": "mesin khusus tidak ditemukan (Pengaturan)",
+  "1 link couldn't be read.": "1 tautan tidak bisa dibaca.",
+  "{0} links couldn't be read.": "{0} tautan tidak bisa dibaca.",
+  "Remove subscription": "Hapus langganan",
+  "Stop following “{0}”? Videos already downloaded stay where they are.": "Berhenti mengikuti “{0}”? Video yang sudah diunduh tetap di tempatnya.",
+  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "Berhenti mengikuti {0} langganan? Video yang sudah diunduh tetap di tempatnya."
 }

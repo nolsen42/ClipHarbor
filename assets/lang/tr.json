@@ -443,5 +443,10 @@
   "The download engine isn't installed. Open Settings → Engine & About to install it.": "İndirme motoru kurulu değil. Kurmak için Ayarlar → Motor ve Hakkında bölümünü açın.",
   "The custom download engine file wasn't found. Fix or clear its path in Settings.": "Özel indirme motoru dosyası bulunamadı. Yolunu Ayarlar'dan düzeltin veya temizleyin.",
   "Custom engine file not found": "Özel motor dosyası bulunamadı",
-  "custom engine not found (Settings)": "özel motor bulunamadı (Ayarlar)"
+  "custom engine not found (Settings)": "özel motor bulunamadı (Ayarlar)",
+  "1 link couldn't be read.": "1 bağlantı okunamadı.",
+  "{0} links couldn't be read.": "{0} bağlantı okunamadı.",
+  "Remove subscription": "Aboneliği kaldır",
+  "Stop following “{0}”? Videos already downloaded stay where they are.": "“{0}” takibi bırakılsın mı? Zaten indirilen videolar oldukları yerde kalır.",
+  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "{0} aboneliğin takibi bırakılsın mı? Zaten indirilen videolar oldukları yerde kalır."
 }

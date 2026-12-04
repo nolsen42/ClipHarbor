@@ -42,6 +42,7 @@ public class SettingsDialog : Dialog
     readonly TextBox _ffPath = new() { Watermark = "Found automatically" };
     readonly Button _install = Ui.Button("Install engine", null, "accent");
     readonly Button _update = Ui.Button("Update engine");
+    readonly Button _addDeno = Ui.Button("Add YouTube helper");
     readonly CheckBox _autoUpdate = new() { Content = "Check for new versions of ClipHarbor automatically" };
     static readonly string[] SponsorModes = { "", "mark", "remove" };
     readonly ComboBox _sponsor = new() { Width = 220, ItemsSource = new[] { "Off", "Mark them as chapters", "Cut them out" } };
@@ -156,7 +157,12 @@ public class SettingsDialog : Dialog
         ToolTip.SetTip(_premiumAudio, "Uses your chosen browser's sign-in on YouTube and YouTube Music so YouTube Premium's higher-bitrate audio (256 kbps) can be downloaded.\nNeeds YouTube Premium in that browser and Deno or Node.js for YouTube's checks. Falls back to normal audio if unavailable.");
         Check(downloading, _premiumAudio);
         var denoBtn = new Button { Content = "Install Deno", Classes = { "link" }, VerticalAlignment = VerticalAlignment.Center };
-        denoBtn.Click += async (_, _) => { _tabs.SelectedIndex = TabEngineAbout; if (_install.IsEnabled) await Install(); };
+        denoBtn.Click += async (_, _) =>
+        {
+            _tabs.SelectedIndex = TabEngineAbout;
+            if (_addDeno.IsVisible && _addDeno.IsEnabled) await Install(denoOnly: true);
+            else if (_install.IsEnabled) await Install();
+        };
         _denoHintRow.Margin = new Thickness(C + 28, -2, 0, 8);
         _denoHintRow.Children.AddRange(new Control[] { Ui.Text("Needs the free Deno helper (~40 MB).", "sub", "small"), denoBtn });
         downloading.Children.Add(_denoHintRow);
@@ -188,7 +194,7 @@ public class SettingsDialog : Dialog
         // The Flatpak comes with the engine and converter, so there's nothing to install; the engine still updates itself.
         engineAbout.Children.Add(Platform.IsFlatpak
             ? new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 12, 0, 10), Children = { _update } }
-            : new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 12, 0, 10), Children = { _install, _update } });
+            : new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 12, 0, 10), Children = { _install, _addDeno, _update } });
         _autoEngine.Margin = new Thickness(0, 0, 0, 14);
         ToolTip.SetTip(_autoEngine, "Video sites change often, and an old engine stops working on them.\nChecks when ClipHarbor starts and once a day, while nothing is downloading.");
         engineAbout.Children.Add(_autoEngine);
@@ -197,6 +203,7 @@ public class SettingsDialog : Dialog
         _enginePath.TextChanged += (_, _) => RefreshEngine();
         _ffPath.TextChanged += (_, _) => RefreshEngine();
         _install.Click += async (_, _) => await Install();
+        _addDeno.Click += async (_, _) => await Install(denoOnly: true);
         _update.Click += async (_, _) => await UpdateEngine();
 
         var sep = new Border { Height = 1, Margin = new Thickness(0, 8, 0, 14) };
@@ -312,6 +319,10 @@ public class SettingsDialog : Dialog
         UpdateDenoHint();
         if (_busyEngine) return;
         int seq = ++_engineRefreshSeq;
+        // Looking for Deno/Node runs programs, so it happens off the UI thread.
+        try { await Engine.EnsureJsRuntimesAsync(); } catch { }
+        if (seq != _engineRefreshSeq || _busyEngine) return;
+        UpdateDenoHint();
         var enginePath = LiveEnginePath;
         var ffPath = LiveFfmpegPath;
         var y = Engine.ResolveYtDlp(enginePath);
@@ -332,6 +343,7 @@ public class SettingsDialog : Dialog
             _install.Classes.Set("accent", false);
             _install.IsEnabled = false;
             _update.IsEnabled = false;
+            _addDeno.IsVisible = false;
             return;
         }
 
@@ -344,15 +356,18 @@ public class SettingsDialog : Dialog
             _install.Classes.Set("accent", !customFfmpegMissing);
             _install.IsEnabled = !customFfmpegMissing;
             _update.IsEnabled = false;
+            _addDeno.IsVisible = false;
             return;
         }
 
         _update.IsEnabled = true;
         _install.IsEnabled = !customFfmpegMissing;
-        _install.Content = f == null && !customFfmpegMissing
-            ? "Add converter"
-            : jsMissing && !customFfmpegMissing ? "Add YouTube helper" : "Reinstall";
-        _install.Classes.Set("accent", !customFfmpegMissing && (f == null || (jsMissing && _premiumAudio.IsEnabled && _premiumAudio.IsChecked == true)));
+        _install.Content = f == null && !customFfmpegMissing ? "Add converter" : "Reinstall";
+        _install.Classes.Set("accent", !customFfmpegMissing && f == null);
+        // Deno gets its own button so Reinstall stays reachable when only the helper is missing.
+        _addDeno.IsVisible = jsMissing && !customFfmpegMissing;
+        _addDeno.IsEnabled = true;
+        _addDeno.Classes.Set("accent", f != null && _premiumAudio.IsEnabled && _premiumAudio.IsChecked == true);
 
         string BaseStatus(string? ffResolved) =>
             customFfmpegMissing
@@ -387,20 +402,21 @@ public class SettingsDialog : Dialog
         bool customFfmpegMissing = ffPath.Length > 0 && f == null;
         _install.IsEnabled = !customEngineMissing && !customFfmpegMissing;
         _update.IsEnabled = y != null;
+        _addDeno.IsEnabled = y != null && !customFfmpegMissing;
     }
 
-    async Task Install()
+    async Task Install(bool denoOnly = false)
     {
         if (_busyEngine) return;
         var y = Engine.ResolveYtDlp(LiveEnginePath);
         var f = Engine.ResolveFfmpeg(LiveFfmpegPath);
         if ((LiveEnginePath.Length > 0 && y == null) || (LiveFfmpegPath.Length > 0 && f == null)) return;
-        bool denoOnly = y != null && f != null && !Engine.HasJsRuntime;
+        if (y == null) denoOnly = false; // without an engine, install everything (that includes Deno)
         _busyEngine = true;
         ++_engineRefreshSeq;
         if (!denoOnly) { _versionedEnginePath = null; _cachedEngineVersion = ""; }
         using var cts = _cts = new CancellationTokenSource();
-        _install.IsEnabled = _update.IsEnabled = false;
+        _install.IsEnabled = _update.IsEnabled = _addDeno.IsEnabled = false;
         _engineBar.IsVisible = true;
         _engineStatus.Classes.Set("warn", false);
         var prog = new Progress<(string text, double frac)>(p => { _engineStatus.Text = p.text; _engineBar.Value = Math.Clamp(p.frac, 0, 1); });
@@ -439,7 +455,7 @@ public class SettingsDialog : Dialog
         ++_engineRefreshSeq;
         _versionedEnginePath = null; _cachedEngineVersion = "";
         using var cts = _cts = new CancellationTokenSource();
-        _install.IsEnabled = _update.IsEnabled = false;
+        _install.IsEnabled = _update.IsEnabled = _addDeno.IsEnabled = false;
         _engineStatus.Classes.Set("warn", false);
         _engineStatus.Classes.Set("bad", false);
         _engineStatus.Text = "Checking for a newer engine…";

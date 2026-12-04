@@ -443,5 +443,10 @@
   "The download engine isn't installed. Open Settings → Engine & About to install it.": "O mecanismo de download não está instalado. Abra Configurações → Mecanismo e Sobre para instalá-lo.",
   "The custom download engine file wasn't found. Fix or clear its path in Settings.": "O arquivo personalizado do mecanismo de download não foi encontrado. Corrija ou limpe o caminho em Configurações.",
   "Custom engine file not found": "Arquivo personalizado do mecanismo não encontrado",
-  "custom engine not found (Settings)": "mecanismo personalizado não encontrado (Configurações)"
+  "custom engine not found (Settings)": "mecanismo personalizado não encontrado (Configurações)",
+  "1 link couldn't be read.": "Não foi possível ler 1 link.",
+  "{0} links couldn't be read.": "Não foi possível ler {0} links.",
+  "Remove subscription": "Remover inscrição",
+  "Stop following “{0}”? Videos already downloaded stay where they are.": "Deixar de seguir “{0}”? Os vídeos já baixados continuam onde estão.",
+  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "Deixar de seguir {0} inscrições? Os vídeos já baixados continuam onde estão."
 }

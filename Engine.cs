@@ -180,20 +180,62 @@ public static class Engine
         }
     }
 
+    // Checking a Deno/Node.js copy means starting it ("--version"), which can take a second or two the first
+    // time. The window's thread never waits for that: it uses the answer found last and the search runs in the
+    // background. EnsureJsRuntimesAsync waits for a fresh answer where it matters (before reading a link,
+    // after installing). _jsGen changes when the tools are forgotten, so an older search can't overwrite a newer one.
+    static Task? _jsProbe;
+    static int _jsGen, _jsProbeGen;
+
+    static bool OnUiThread
+    {
+        get { try { return Avalonia.Threading.Dispatcher.UIThread.CheckAccess(); } catch { return false; } }
+    }
+
     static void FindJsRuntimes()
     {
+        int gen;
         lock (ToolLock)
         {
             if (DateTime.UtcNow - _jsFound < TimeSpan.FromSeconds(5)) return;
+            if (OnUiThread) { StartJsProbeLocked(); return; }
+            gen = _jsGen;
         }
+        ProbeJsRuntimes(gen);
+    }
+
+    /// <summary>Call with ToolLock held.</summary>
+    static Task StartJsProbeLocked()
+    {
+        if (_jsProbe is { IsCompleted: false } running && _jsProbeGen == _jsGen) return running;
+        int gen = _jsProbeGen = _jsGen;
+        return _jsProbe = Task.Run(() => ProbeJsRuntimes(gen));
+    }
+
+    static void ProbeJsRuntimes(int gen)
+    {
         var deno = FindToolCandidates("deno").FirstOrDefault(p => IsUsableJsRuntime(p, isDeno: true));
         var node = FindToolCandidates("node").FirstOrDefault(p => IsUsableJsRuntime(p, isDeno: false));
         lock (ToolLock)
         {
+            if (gen != _jsGen) return; // the tools changed meanwhile (an install): a newer search answers
             _deno = deno;
             _node = node;
             _jsFound = DateTime.UtcNow;
         }
+    }
+
+    /// <summary>Waits until Deno/Node.js have been looked for recently, without blocking the window.</summary>
+    public static async Task EnsureJsRuntimesAsync(CancellationToken ct = default)
+    {
+        if (Runner != null) return;
+        Task probe;
+        lock (ToolLock)
+        {
+            if (DateTime.UtcNow - _jsFound < TimeSpan.FromSeconds(5)) return;
+            probe = StartJsProbeLocked();
+        }
+        await probe.WaitAsync(ct);
     }
 
     /// <summary>Verifies a Deno (>= 2.3) or Node.js (>= 22.0) binary can actually run and meets yt-dlp's
@@ -266,6 +308,7 @@ public static class Engine
         {
             _toolsFound = DateTime.MinValue;
             _jsFound = DateTime.MinValue;
+            _jsGen++;
             JsRuntimeCache.Clear();
             _jsRuntimesUnsupported = false;
             _hwProbedPath = null;
@@ -712,6 +755,7 @@ public static class Engine
                 throw new InvalidOperationException("ENGINE_MISSING");
             return await AnalyzeDirectAsync(url, ct);
         }
+        await EnsureJsRuntimesAsync(ct);
 
         bool premiumAudio = !forListing && UsePremiumAudio(url) && !IsYouTubeListingUrl(url);
         string stdout = "";
@@ -2053,6 +2097,7 @@ public static class Engine
 
     static async Task YtDlpOnceAsync(DownloadItem it, bool signIn, CancellationToken ct, string? folderOverride = null, bool premiumClients = false)
     {
+        await EnsureJsRuntimesAsync(ct);
         Directory.CreateDirectory(folderOverride ?? TargetFolder(it));
         bool seenStream = false, streamIsAudio = false;
         string lastFormatId = "";
@@ -2494,6 +2539,7 @@ public static class Engine
             }
         }
         string? denoError = null;
+        if (withFfmpeg) await EnsureJsRuntimesAsync(ct);
         if (withFfmpeg && !HasJsRuntime)
         {
             try { await InstallDenoCoreAsync(progress, ct, http); }
@@ -2501,6 +2547,7 @@ public static class Engine
             catch (Exception ex) { denoError = ex is OperationCanceledException ? "The download timed out." : ex.Message; }
         }
         ForgetTools();
+        await EnsureJsRuntimesAsync(ct);
         progress.Report(("Ready", 1));
         return denoError;
     }
@@ -2511,6 +2558,7 @@ public static class Engine
         using var customHttp = proxyOverride != null ? CreateHttp(proxyOverride) : null;
         await InstallDenoCoreAsync(progress, ct, customHttp ?? Http);
         ForgetTools();
+        await EnsureJsRuntimesAsync(ct);
         progress.Report(("Ready", 1));
     }
 

@@ -431,6 +431,7 @@ public class MainWindow : Window
         _bannerClose.Click += (_, _) =>
         {
             if (_waitingForEngine) _incoming.Clear();
+            if (_failuresBanner) _linkFailures.Clear(); // closing the list of unread links means they're dealt with
             _batchCts?.Cancel(); _analyzeCts?.Cancel(); _updateCts?.Cancel();
             _showQuietUpdate = _restartAfterQuietUpdate = false;
             HideBanner();
@@ -474,7 +475,7 @@ public class MainWindow : Window
 
     void HideBanner()
     {
-        _setupBanner = _waitingForEngine = false;
+        _setupBanner = _waitingForEngine = _failuresBanner = false;
         _pendingEngineResume = null;
         _bannerBar.IsVisible = false;
         _bannerBar.IsIndeterminate = false;
@@ -485,7 +486,7 @@ public class MainWindow : Window
 
     void ShowBanner(string text, string? button, Action? action, bool warn = false)
     {
-        _setupBanner = _waitingForEngine = false;
+        _setupBanner = _waitingForEngine = _failuresBanner = false;
         _pendingEngineResume = null;
         _bannerBar.IsVisible = false;
         _bannerBar.IsIndeterminate = false;
@@ -501,7 +502,7 @@ public class MainWindow : Window
 
     void ShowBannerProgress(string text, double frac, bool indeterminate = false)
     {
-        _setupBanner = false;
+        _setupBanner = _failuresBanner = false;
         _pendingEngineResume = null;
         _banner.Classes.Set("warn", false);
         _bannerBtn.IsVisible = false;
@@ -684,13 +685,44 @@ public class MainWindow : Window
         await AddBatch(urls, preset);
     }
 
-    /// <summary>Several links with the same choices, one after another. ✕ on the banner stops all of them,
-    /// and the links that couldn't be read are listed at the end (not just the last one's error).</summary>
+    /// <summary>One link (or one batch) is looked at at a time. A link pasted, or sent from the browser, while
+    /// another is being read waits its turn instead of cancelling it, so a batch is never cut short.</summary>
+    readonly SemaphoreSlim _linkGate = new(1, 1);
+
+    /// <summary>Links from batches that couldn't be read and haven't been dealt with yet. They stay listed
+    /// (behind "Details") until they're tried again or the banner is closed, even if more links come in meanwhile.</summary>
+    readonly List<(string url, string why, DownloadOptions preset)> _linkFailures = new();
+    bool _failuresBanner;
+
+    void ShowFailuresBanner()
+    {
+        if (_linkFailures.Count == 0) return;
+        ShowBanner(_linkFailures.Count == 1 ? "1 link couldn't be read." : Lang.T("{0} links couldn't be read.", _linkFailures.Count), "Details", async () =>
+        {
+            var failed = _linkFailures.ToList();
+            var text = string.Join("\n\n", failed.Select(f => Shorten(f.url) + "\n" + Lang.T(f.why)));
+            if (!await Dialog.Ask(this, "Links that couldn't be read", Lang.Keep(text), "Try them again", "Close")) return;
+            foreach (var f in failed) _linkFailures.Remove(f);
+            HideBanner();
+            // Each batch keeps the choices it was pasted with.
+            foreach (var g in failed.GroupBy(f => f.preset))
+                await AddBatch(g.Select(f => f.url).ToList(), g.Key);
+        }, true);
+        _failuresBanner = true;
+    }
+
     async Task AddBatch(List<string> urls, DownloadOptions preset)
     {
-        _batchCts?.Cancel();
+        await _linkGate.WaitAsync();
+        try { await AddBatchCore(urls, preset); }
+        finally { _linkGate.Release(); }
+    }
+
+    /// <summary>Several links with the same choices, one after another. ✕ on the banner stops all of them,
+    /// and the links that couldn't be read are listed at the end (not just the last one's error).</summary>
+    async Task AddBatchCore(List<string> urls, DownloadOptions preset)
+    {
         var batch = _batchCts = new CancellationTokenSource();
-        var failed = new List<(string url, string why)>();
         int added = 0;
         for (int i = 0; i < urls.Count && !batch.IsCancellationRequested; i++)
         {
@@ -704,30 +736,36 @@ public class MainWindow : Window
                 ShowMissingEngineBanner(() => AddBatch(remaining, batchPreset));
                 return;
             }
-            if (why != null) failed.Add((urls[i], why));
+            if (why != null) _linkFailures.Add((urls[i], why, preset));
             else if (!batch.IsCancellationRequested) added++;
         }
-        bool superseded = _batchCts != batch;
-        if (!superseded) _batchCts = null;
+        if (_batchCts == batch) _batchCts = null;
         if (batch.IsCancellationRequested)
         {
-            if (!superseded && !_setupBanner) ShowBanner(Lang.T("Stopped. {0} of {1} links were added.", added, urls.Count), null, null);
+            if (_setupBanner) return;
+            if (_linkFailures.Count > 0) ShowFailuresBanner();
+            else ShowBanner(Lang.T("Stopped. {0} of {1} links were added.", added, urls.Count), null, null);
             return;
         }
-        if (failed.Count == 0) return;
-        ShowBanner(Lang.T("{0} of {1} links couldn't be read.", failed.Count, urls.Count), "Details", async () =>
-        {
-            var text = string.Join("\n\n", failed.Select(f => Shorten(f.url) + "\n" + Lang.T(f.why)));
-            if (await Dialog.Ask(this, "Links that couldn't be read", Lang.Keep(text), "Try them again", "Close"))
-                await AddBatch(failed.Select(f => f.url).ToList(), preset);
-        }, true);
+        ShowFailuresBanner();
+    }
+
+    /// <summary>Reads a link and adds it to the list, after any link or batch already being read.</summary>
+    Task<string?> AnalyzeAndQueue(string url, DownloadOptions? preset, bool quiet) => AnalyzeAndQueue(url, preset, quiet, null, default);
+
+    async Task<string?> AnalyzeAndQueue(string url, DownloadOptions? preset, bool quiet, string? counter, CancellationToken batch)
+    {
+        // Inside a batch the batch already holds the turn.
+        if (counter != null) return await AnalyzeAndQueueCore(url, preset, quiet, counter, batch);
+        await _linkGate.WaitAsync();
+        try { return await AnalyzeAndQueueCore(url, preset, quiet, null, default); }
+        finally { _linkGate.Release(); }
     }
 
     /// <summary>Reads a link and adds it to the list. In a batch (counter given), errors aren't shown
     /// but returned, so the batch can list them all at the end.</summary>
-    async Task<string?> AnalyzeAndQueue(string url, DownloadOptions? preset, bool quiet, string? counter = null, CancellationToken batch = default)
+    async Task<string?> AnalyzeAndQueueCore(string url, DownloadOptions? preset, bool quiet, string? counter, CancellationToken batch)
     {
-        if (counter == null) { _batchCts?.Cancel(); _batchCts = null; }
         _analyzeCts?.Cancel();
         using var cts = _analyzeCts = CancellationTokenSource.CreateLinkedTokenSource(batch);
         try
@@ -782,6 +820,8 @@ public class MainWindow : Window
                 _state.Settings.LastOptions = opts.Clone();
             }
             Queue(info, opts, entries, fileName: fileName, clipStart: clipStart, clipEnd: clipEnd);
+            // A batch's unread links stay in view after a single link that came in afterwards.
+            if (counter == null && _linkFailures.Count > 0) ShowFailuresBanner();
             return null;
         }
         finally
@@ -911,11 +951,17 @@ public class MainWindow : Window
     void CheckEngineBanner()
     {
         if (!Engine.HasEngine) ShowMissingEngineBanner(null);
-        else if (NeedsDenoBanner)
-        {
-            ShowBanner("YouTube Premium audio needs the free Deno helper (~40 MB).", "Install Deno", () => _ = InstallDeno(), true);
-            _setupBanner = true;
-        }
+        else _ = ShowDenoBannerIfNeededAsync();
+    }
+
+    /// <summary>Looks for Deno/Node off the UI thread, then offers the helper if Premium audio needs it.</summary>
+    async Task ShowDenoBannerIfNeededAsync()
+    {
+        try { await Engine.EnsureJsRuntimesAsync(); } catch { return; }
+        if (_quitting || _installingEngine || !NeedsDenoBanner) return;
+        if (_banner.IsVisible && !_setupBanner) return;
+        ShowBanner("YouTube Premium audio needs the free Deno helper (~40 MB).", "Install Deno", () => _ = InstallDeno(), true);
+        _setupBanner = true;
     }
 
     void ShowMissingEngineBanner(Func<Task>? resumeAfter)
@@ -1047,8 +1093,8 @@ public class MainWindow : Window
         }
         if (!Engine.HasEngine && (!_banner.IsVisible || _setupBanner))
             ShowMissingEngineBanner(_pendingEngineResume);
-        else if (NeedsDenoBanner && resume == null && (!_banner.IsVisible || _setupBanner))
-            CheckEngineBanner();
+        else if (resume == null && Engine.HasEngine && (!_banner.IsVisible || _setupBanner))
+            _ = ShowDenoBannerIfNeededAsync();
 
         bool handledUpdate = d.UpdateRequested && d.FoundUpdate != null;
         if (handledUpdate)
@@ -1155,7 +1201,8 @@ public class MainWindow : Window
         var failed = new List<(DownloadItem item, string name, string why)>();
         foreach (var it in list)
         {
-            if (_running.TryGetValue(it.Id, out var c)) c.Cancel();
+            bool running = _running.TryGetValue(it.Id, out var c);
+            if (running) c!.Cancel();
             if (deleteFiles && File.Exists(it.FilePath))
             {
                 try { File.Delete(it.FilePath); }
@@ -1165,7 +1212,8 @@ public class MainWindow : Window
                     continue;
                 }
             }
-            Engine.CleanupRedownloadStage(it);
+            // A running download may still be writing there; its finish handler cleans up once it has stopped.
+            if (!running) Engine.CleanupRedownloadStage(it);
             _state.Items.Remove(it);
         }
         Changed();
@@ -1420,6 +1468,13 @@ public class MainWindow : Window
             {
                 // Only this run's entry (a newer run of the same item must stay tracked).
                 if (_running.GetValueOrDefault(it.Id) == cts) _running.Remove(it.Id);
+                if (!_state.Items.Contains(it))
+                {
+                    // Removed while downloading: now that it has stopped, its staging folder can go.
+                    _ = Task.Run(() => Engine.CleanupRedownloadStage(it));
+                    Changed();
+                    return;
+                }
                 if (canceled) { if (it.Status == ItemStatus.Downloading) it.Status = ItemStatus.Paused; }
                 else if (error != null) { it.Status = ItemStatus.Failed; it.Message = error; }
                 else if (_state.TakeFreeNameIfShared(it)) { it.Speed = 0; it.Phase = ""; }
@@ -1543,7 +1598,7 @@ public class MainWindow : Window
             for (int i = 1; i <= 12; i++) info.Entries.Add(new PlaylistEntry { Title = $"Baking lesson {i}", Duration = 300 + i * 41, Url = "x" + i, Id = "x" + i });
             d = new OptionsDialog(info, o, "Download playlist");
         }
-        else if (what.Contains("settings")) d = new SettingsDialog(_state.Settings);
+        else if (what.Contains("settings")) d = new SettingsDialog(_state.Settings, what.Contains("engine") ? SettingsDialog.TabEngineAbout : SettingsDialog.TabGeneral);
         else if (what.Contains("subs")) Navigate("subs");
         else if (what.Contains("gifs")) Navigate("gifs");
         if (d != null) { d.ShowActivated = false; d.Show(this); }

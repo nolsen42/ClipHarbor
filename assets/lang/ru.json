@@ -445,5 +445,10 @@
   "The download engine isn't installed. Open Settings → Engine & About to install it.": "Движок загрузки не установлен. Откройте Настройки → Движок и о программе, чтобы установить его.",
   "The custom download engine file wasn't found. Fix or clear its path in Settings.": "Указанный файл движка загрузки не найден. Исправьте или очистите его путь в Настройках.",
   "Custom engine file not found": "Указанный файл движка не найден",
-  "custom engine not found (Settings)": "указанный движок не найден (Настройки)"
+  "custom engine not found (Settings)": "указанный движок не найден (Настройки)",
+  "1 link couldn't be read.": "Не удалось прочитать 1 ссылку.",
+  "{0} links couldn't be read.": "Не удалось прочитать ссылок: {0}.",
+  "Remove subscription": "Удалить подписку",
+  "Stop following “{0}”? Videos already downloaded stay where they are.": "Отписаться от «{0}»? Уже скачанные видео останутся на месте.",
+  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "Отписаться от подписок ({0})? Уже скачанные видео останутся на месте."
 }
