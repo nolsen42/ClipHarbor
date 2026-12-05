@@ -1298,10 +1298,14 @@ public static class Engine
             if (resumePendingCommit)
             {
                 retainStage = true;
+                it.SavedSidecarSubtitles = false;
                 await CommitPendingStageFilesAsync(it, stage!, it.RedownloadTarget, it.PendingStageStem, it.PendingStageOverwrite, ownedByOther);
                 committed = true;
                 it.FilePath = it.RedownloadTarget;
                 it.TotalBytes = new FileInfo(it.RedownloadTarget).Length;
+                if (!it.SavedSidecarSubtitles && it.SubtitleFiles.Any(p => IsMatchingSidecarFor(p, it.FilePath)))
+                    it.SavedSidecarSubtitles = true;
+                it.HasSubtitles = await DetectSavedSubtitlesAsync(it, ct);
                 it.Progress = 1; it.Phase = "";
                 it.ForceRedownload = false;
                 it.RedownloadTarget = "";
@@ -1311,6 +1315,9 @@ public static class Engine
                 it.PendingStageFiles.Clear();
                 return;
             }
+            it.HasSubtitles = null;
+            it.SavedSidecarSubtitles = false;
+            it.EmbeddedSubtitlesReported = false;
             it.PendingStageStem = "";
             it.PendingStageOverwrite = false;
             it.PendingStageSignature = stageSig;
@@ -1350,6 +1357,7 @@ public static class Engine
                 await CommitStagedRedownloadAsync(it, stage, destFolder, keptVideoInStage, stageSig, ownedByOther);
                 committed = true;
             }
+            it.HasSubtitles = await DetectSavedSubtitlesAsync(it, ct);
             it.ForceRedownload = false;
             it.RedownloadTarget = "";
             it.PendingStageStem = "";
@@ -1477,6 +1485,7 @@ public static class Engine
                 bool ownedByThisRow = it.SubtitleFiles.Any(p => SamePath(p, expectedDest));
                 bool allowOverwriteThisSub = !Settings.SkipExisting || (canOverwriteSub && ownedByThisRow);
                 var movedSub = await MoveWithSuffixAsync(fullSrc, dstDir, subStem, subSuffix, allowOverwriteThisSub, ownedByOther);
+                it.SavedSidecarSubtitles = true;
                 if (!it.SubtitleFiles.Any(p => SamePath(p, movedSub))) it.SubtitleFiles.Add(movedSub);
             }
             else
@@ -1998,10 +2007,80 @@ public static class Engine
                 var mtime = File.GetLastWriteTimeUtc(full);
                 if (preSubs != null && preSubs.TryGetValue(full, out var prev) && prev == mtime) continue;
                 if (!sameDir && mtime < started.AddSeconds(-2)) continue;
+                it.SavedSidecarSubtitles = true;
                 if (!it.SubtitleFiles.Any(p => SamePath(p, full))) it.SubtitleFiles.Add(full);
             }
         }
         catch { }
+    }
+
+    static bool IsMatchingSidecarFor(string subPath, string videoPath)
+    {
+        if (string.IsNullOrEmpty(subPath) || string.IsNullOrEmpty(videoPath) || !File.Exists(subPath)) return false;
+        if (!IsSubtitleExt(Path.GetExtension(subPath).ToLowerInvariant())) return false;
+        var vDir = Path.GetDirectoryName(Path.GetFullPath(videoPath));
+        var sDir = Path.GetDirectoryName(Path.GetFullPath(subPath));
+        if (string.IsNullOrEmpty(vDir) || string.IsNullOrEmpty(sDir) || !SamePath(vDir, sDir)) return false;
+        var stem = Path.GetFileNameWithoutExtension(videoPath);
+        var name = Path.GetFileName(subPath);
+        var cmp = Platform.IsLinux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        return name.Length > stem.Length && name.StartsWith(stem, cmp) && name[stem.Length] == '.';
+    }
+
+    static bool HasMatchingSidecarSubtitle(string videoPath)
+    {
+        if (string.IsNullOrEmpty(videoPath) || !File.Exists(videoPath)) return false;
+        var dir = Path.GetDirectoryName(Path.GetFullPath(videoPath));
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return false;
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(dir))
+                if (IsMatchingSidecarFor(f, videoPath)) return true;
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>Inspects <paramref name="file"/> with ffmpeg and returns true if it contains a subtitle stream,
+    /// false if ffmpeg parsed the container and found none, or null if ffmpeg couldn't inspect it.</summary>
+    static async Task<bool?> ProbeHasSubtitleStreamAsync(string ff, string file, CancellationToken ct)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(5000);
+            using var p = Process.Start(Psi(ff, new[] { "-hide_banner", "-nostdin", "-i", file }));
+            if (p == null) return null;
+            using var reg = timeout.Token.Register(() => { try { p.Kill(true); } catch { } });
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
+            await p.WaitForExitAsync(timeout.Token);
+            var text = await errTask;
+            try { await outTask; } catch { }
+            if (!text.Contains("Input #0,", StringComparison.Ordinal)) return null;
+            return Regex.IsMatch(text, @"Stream #0:\d+[^\r\n]*?:\s*Subtitle:");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return null; }
+    }
+
+    /// <summary>True when <paramref name="it"/> actually ended up with saved subtitles (sidecar file or embedded stream).</summary>
+    static async Task<bool> DetectSavedSubtitlesAsync(DownloadItem it, CancellationToken ct)
+    {
+        if (!it.Options.Subtitles || it.Options.Kind != MediaKind.Video || it.Direct) return false;
+        if (it.SavedSidecarSubtitles) return true;
+        if (string.IsNullOrEmpty(it.FilePath) || !File.Exists(it.FilePath)) return false;
+        if (it.AlreadyThere.Length > 0 && HasMatchingSidecarSubtitle(it.FilePath)) return true;
+        if (it.Options.EmbedSubtitles)
+        {
+            if (Ffmpeg is { } ff)
+            {
+                var probed = await ProbeHasSubtitleStreamAsync(ff, it.FilePath, ct);
+                if (probed.HasValue) return probed.Value;
+            }
+            return it.EmbeddedSubtitlesReported;
+        }
+        return false;
     }
 
     /// <summary>The thumbnail and notes this run wrote next to a file it then couldn't use.</summary>
@@ -2109,12 +2188,18 @@ public static class Engine
         long lastExactTotal = 0, streamDone = 0;
         double streamProgress = 0;
         it.AlreadyThere = "";
+        it.EmbeddedSubtitlesReported = false;
         if (Runner != null)
         {
             var (code, o, e) = await Runner.RunAsync(BuildDownloadArgs(it, signIn, folderOverride, premiumClients), line => OnLine(line), ct);
             ct.ThrowIfCancellationRequested();
             // (On Android only progress lines come through while it runs; the rest is in the output.)
-            foreach (var l in o.Split('\n')) if (AlreadyDownloaded(l.Trim()) is { } there) it.AlreadyThere = there;
+            foreach (var l in o.Split('\n'))
+            {
+                var t = l.Trim();
+                if (AlreadyDownloaded(t) is { } there) it.AlreadyThere = there;
+                else if (t.StartsWith("[EmbedSubtitle] Embedding subtitles", StringComparison.OrdinalIgnoreCase)) it.EmbeddedSubtitlesReported = true;
+            }
             if (code != 0) throw Fail(e, signIn);
             // In case the lines didn't all come through while it ran.
             foreach (var l in o.Split('\n')) if (l.StartsWith("@@F ")) it.FilePath = l[4..].Trim();
@@ -2218,6 +2303,8 @@ public static class Engine
             else if (line.StartsWith("[Merger]") || line.StartsWith("[ExtractAudio]") || line.StartsWith("[VideoRemuxer]") || line.StartsWith("[VideoConvertor]") || line.StartsWith("[EmbedSubtitle]"))
             {
                 it.Phase = "processing"; it.Progress = 1;
+                if (line.StartsWith("[EmbedSubtitle] Embedding subtitles", StringComparison.OrdinalIgnoreCase))
+                    it.EmbeddedSubtitlesReported = true;
             }
         }
     }

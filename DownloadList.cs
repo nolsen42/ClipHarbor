@@ -248,7 +248,9 @@ public class RowView : Border
         var bits = new List<string> { it.Direct ? "File" : it.Options.Describe() };
         if (it.IsClip) bits.Add($"Part {Fmt.Time(it.ClipStart)}–{Fmt.Time(it.ClipEnd)}");
         if (it.TotalBytes > 0) bits.Add(Fmt.Bytes(it.TotalBytes));
-        if (it.Options.Subtitles && it.Options.Kind == MediaKind.Video) bits.Add("Subtitles");
+        bool showSubs = !it.Direct && it.Options.Kind == MediaKind.Video
+            && (it.Status == ItemStatus.Done ? (it.HasSubtitles ?? it.Options.Subtitles) : it.Options.Subtitles);
+        if (showSubs) bits.Add("Subtitles");
         if (it.Uploader.Length > 0) bits.Add(it.Uploader);
         if (it.Playlist.Length > 0) bits.Add("▸ " + it.Playlist);
         _meta.Text = Lang.Join("  ·  ", bits);

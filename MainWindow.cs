@@ -880,12 +880,16 @@ public class MainWindow : Window
         }
         else
         {
-            bool audioFallback = opts.Kind != MediaKind.Animation && info.AudioFallback != AudioFallbackKind.None;
+            var itemOpts = opts.Clone();
+            // Don't carry a saved Subtitles default onto a single video that listed no captions (or a direct file).
+            if (info.IsDirectFile || info.SubtitleLangs.Count + info.AutoSubtitleLangs.Count == 0)
+                itemOpts.Subtitles = false;
+            bool audioFallback = itemOpts.Kind != MediaKind.Animation && info.AudioFallback != AudioFallbackKind.None;
             _state.Items.Add(new DownloadItem
             {
                 Url = info.Url, Title = fileName.Length > 0 ? fileName : info.Title, Uploader = info.Uploader, ThumbnailUrl = info.Thumbnail,
                 DurationSeconds = clip ? clipEnd - clipStart : info.Duration, ClipStart = clip ? clipStart : -1, ClipEnd = clip ? clipEnd : -1,
-                Options = opts.Clone(), Direct = info.IsDirectFile, TotalBytes = info.DirectSize, UseSignIn = info.NeedsSignIn,
+                Options = itemOpts, Direct = info.IsDirectFile, TotalBytes = info.DirectSize, UseSignIn = info.NeedsSignIn,
                 AudioFallback = audioFallback ? info.AudioFallback : AudioFallbackKind.None, SkipPremiumAudio = audioFallback, FileName = fileName,
             });
         }
@@ -1362,7 +1366,7 @@ public class MainWindow : Window
                     if (!string.IsNullOrEmpty(i.FilePath)) i.RedownloadTarget = i.FilePath;
                     Engine.CleanupRedownloadStage(i);
                     i.PendingStageStem = ""; i.PendingStageOverwrite = false; i.PendingStageSignature = ""; i.PendingStageFiles.Clear();
-                    i.Status = ItemStatus.Queued; i.FilePath = ""; i.Progress = 0; i.DoneBytes = 0; i.Message = ""; i.ResumeValidator = ""; i.ForceRedownload = true;
+                    i.Status = ItemStatus.Queued; i.FilePath = ""; i.Progress = 0; i.DoneBytes = 0; i.Message = ""; i.ResumeValidator = ""; i.HasSubtitles = null; i.ForceRedownload = true;
                 }
                 Changed();
             });
@@ -1392,7 +1396,7 @@ public class MainWindow : Window
                     bool hadFile = !string.IsNullOrEmpty(one.RedownloadTarget);
                     Engine.CleanupRedownloadStage(one);
                     one.PendingStageStem = ""; one.PendingStageOverwrite = false; one.PendingStageSignature = ""; one.PendingStageFiles.Clear();
-                    one.Options = d.Result.Clone(); one.Status = ItemStatus.Queued; one.Progress = 0; one.DoneBytes = 0; one.FilePath = ""; one.Message = ""; one.ResumeValidator = "";
+                    one.Options = d.Result.Clone(); one.Status = ItemStatus.Queued; one.Progress = 0; one.DoneBytes = 0; one.FilePath = ""; one.Message = ""; one.ResumeValidator = ""; one.HasSubtitles = null;
                     if (hadFile) one.ForceRedownload = true;
                     Changed();
                 }

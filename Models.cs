@@ -93,6 +93,11 @@ public class DownloadItem
     /// <summary>Sidecar subtitle files created by ClipHarbor for this row, so re-downloading replaces only
     /// subtitles this row owns and preserves any hand-written/untracked subtitles on disk.</summary>
     public List<string> SubtitleFiles { get; set; } = new();
+    /// <summary>Whether subtitles were actually saved (sidecar or embedded) when this download finished.
+    /// Null while not yet finished (or for legacy saved items).</summary>
+    public bool? HasSubtitles { get; set; }
+    [JsonIgnore] internal bool SavedSidecarSubtitles { get; set; }
+    [JsonIgnore] internal bool EmbeddedSubtitlesReported { get; set; }
     /// <summary>Set when converting a file already on this computer (no download).</summary>
     public string SourceFile { get; set; } = "";
     /// <summary>The site only allowed this download with the browser sign-in.</summary>
