@@ -2280,9 +2280,11 @@ public static class Engine
                 // Fragmented streams (DASH/HLS) revise total_bytes_estimate up and down as scene bitrates vary,
                 // and concurrent fragments (-N) can report slightly out of order; prefer fragment count when
                 // exact total_bytes is unavailable, and keep progress monotonic within each stream.
+                // An estimate no bigger than what has arrived says nothing yet: the first line of a stream in
+                // pieces is "1024 bytes of 1024" (YouTube's 4K HLS), which would otherwise pin the bar at 99%.
                 double p = exactTotal > 0 ? Math.Clamp((double)done / exactTotal, 0, 1)
                     : fragCnt >= 4 && fragIdx > 0 ? Math.Clamp((double)fragIdx / fragCnt, 0, 1)
-                    : est > 0 ? Math.Clamp((double)done / est, 0, 0.99)
+                    : est > done ? Math.Clamp((double)done / est, 0, 0.99)
                     : 0;
                 streamProgress = Math.Max(streamProgress, p);
                 streamDone = Math.Max(streamDone, done);
