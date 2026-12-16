@@ -590,7 +590,21 @@ jobs:
             exit 0
           fi
           sudo snap install snapcraft --classic
-          for s in snaps/*.snap; do snapcraft upload --release=stable "$s"; done
+          # Every snap is uploaded, even when one fails. The store holds snaps for a person to review
+          # (the browser sign-in permissions need that); snapcraft then exits with an error although the
+          # upload went through, so that counts as a warning, not a failure.
+          failed=0
+          for s in snaps/*.snap; do
+            if snapcraft upload --release=stable "$s" 2>&1 | tee upload.log; [ "${PIPESTATUS[0]}" -eq 0 ]; then
+              echo "$s: uploaded"
+            elif grep -qi "manual review" upload.log; then
+              echo "::warning::$(basename "$s") was uploaded and waits for the Snap Store's manual review. It goes to the stable channel once approved (check the Releases tab on snapcraft.io)."
+            else
+              echo "::error::Couldn't upload $(basename "$s") to the Snap Store."
+              failed=1
+            fi
+          done
+          exit $failed
 
   # Puts the website and the new Flatpak repository online.
   pages:
