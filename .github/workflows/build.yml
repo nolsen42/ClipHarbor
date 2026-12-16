@@ -287,14 +287,49 @@ jobs:
   # The "Send to ClipHarbor" browser extension, one zip per browser family, with the release's version number.
   # Chrome uses background.service_worker, Firefox background.scripts; each zip keeps only its own.
   # The copy for the Chrome Web Store is switched off on YouTube (skip-sites.json), which that store doesn't allow.
+  # A release where browser-extension/ hasn't changed reuses the previous release's files, so installed
+  # Firefox copies aren't told to "update" to the same extension, and Mozilla isn't asked to sign it again.
   browser-extension:
     needs: plan
     if: needs.plan.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # the tags, to compare with the previous release
+
+      - name: Reuse the previous release's extension if it hasn't changed
+        id: reuse
+        if: needs.plan.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          prev=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -vx "$TAG" | head -n 1)
+          if [ -z "$prev" ] || ! git diff --quiet "$prev" HEAD -- browser-extension; then
+            echo "The extension changed since ${prev:-the start}; making a new version."
+            echo "reuse=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          mkdir -p carried
+          gh release download "$prev" --repo "$GITHUB_REPOSITORY" --dir carried \
+            --pattern 'ClipHarbor-extension-chrome.zip' --pattern 'ClipHarbor-extension-firefox.zip' \
+            --pattern 'ClipHarbor-extension-firefox.xpi' --pattern 'updates.json' || true
+          for f in ClipHarbor-extension-chrome.zip ClipHarbor-extension-firefox.zip ClipHarbor-extension-firefox.xpi updates.json; do
+            if [ ! -s "carried/$f" ]; then
+              echo "$prev has no $f; making a new version."
+              echo "reuse=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          done
+          # updates.json still points at the signed copy on $prev, so Firefox sees nothing new.
+          mkdir -p dist signed-out
+          mv carried/ClipHarbor-extension-chrome.zip carried/ClipHarbor-extension-firefox.zip dist/
+          mv carried/ClipHarbor-extension-firefox.xpi carried/updates.json signed-out/
+          cat signed-out/updates.json
+          echo "The extension hasn't changed since $prev; reusing its files."
+          echo "reuse=true" >> "$GITHUB_OUTPUT"
 
       - name: Zip the extension
+        if: steps.reuse.outputs.reuse != 'true'
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
@@ -321,7 +356,7 @@ jobs:
       # Needs the repository secrets AMO_JWT_ISSUER and AMO_JWT_SECRET (API keys from addons.mozilla.org);
       # without them this step is skipped. A failure here doesn't stop the release.
       - name: Sign the Firefox add-on with Mozilla
-        if: needs.plan.outputs.release == 'true'
+        if: needs.plan.outputs.release == 'true' && steps.reuse.outputs.reuse != 'true'
         continue-on-error: true
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
@@ -347,8 +382,9 @@ jobs:
           name: ClipHarbor-extension-signed
           path: signed-out/
 
-      # Only for uploading to the Chrome Web Store; not attached to releases.
+      # Only for uploading to the Chrome Web Store; not attached to releases. (Nothing new to upload when reused.)
       - uses: actions/upload-artifact@v6
+        if: steps.reuse.outputs.reuse != 'true'
         with:
           name: chrome-web-store-upload
           path: store-upload/
