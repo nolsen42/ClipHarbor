@@ -2916,6 +2916,59 @@ public static class Engine
         catch { return null; }
     }
 
+    /// <summary>ClipHarbor's own Deno (the one "Add YouTube helper" installed), not one the person installed themselves.</summary>
+    static string OwnDenoPath => Path.Combine(ToolsDir, Platform.Exe("deno"));
+
+    public static bool HasOwnDeno => Runner == null && !Platform.IsFlatpak && File.Exists(OwnDenoPath);
+
+    static int _denoUpdating;
+
+    /// <summary>About once a month, swaps ClipHarbor's own Deno for the newest release when there is one (the same
+    /// one a fresh install gets). yt-dlp asks for newer Deno versions from time to time; an old copy would then
+    /// quietly stop Premium audio and signed-in YouTube. Returns the new version, or null when nothing changed.</summary>
+    public static async Task<string?> UpdateDenoQuietlyAsync(CancellationToken ct)
+    {
+        if (!HasOwnDeno || Interlocked.Exchange(ref _denoUpdating, 1) == 1) return null;
+        try
+        {
+            var marker = Path.Combine(ToolsDir, "deno.checked");
+            if (File.Exists(marker) && DateTime.UtcNow - File.GetLastWriteTimeUtc(marker) < TimeSpan.FromDays(30)) return null;
+
+            Version? current = null;
+            using (var quick = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                quick.CancelAfter(TimeSpan.FromSeconds(15));
+                var (code, o, e) = await RunProcessOnceAsync(OwnDenoPath, new[] { "--version" }, quick.Token);
+                var m = Regex.Match(o + "\n" + e, @"\bdeno\s+(\d+\.\d+\.\d+)", RegexOptions.IgnoreCase);
+                if (code == 0 && m.Success) Version.TryParse(m.Groups[1].Value, out current);
+            }
+
+            // The "latest" page sends you on to the newest release's tag (…/releases/tag/v2.5.6).
+            Version? latest;
+            using (var quick = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                quick.CancelAfter(TimeSpan.FromSeconds(30));
+                using var req = new HttpRequestMessage(HttpMethod.Head, "https://github.com/denoland/deno/releases/latest");
+                using var res = await Http.SendAsync(req, quick.Token);
+                var tag = res.RequestMessage?.RequestUri?.Segments.LastOrDefault()?.Trim('/').TrimStart('v');
+                if (!res.IsSuccessStatusCode || !Version.TryParse(tag, out latest)) return null;
+            }
+
+            string? updated = null;
+            if (current == null || latest > current)
+            {
+                await InstallDenoCoreAsync(new Progress<(string, double)>(_ => { }), ct, Http);
+                ForgetTools();
+                updated = latest.ToString();
+            }
+            // Only after a check that went through, so a failed one is tried again the next day.
+            File.WriteAllText(marker, latest.ToString());
+            return updated;
+        }
+        catch { return null; }
+        finally { Interlocked.Exchange(ref _denoUpdating, 0); }
+    }
+
     public static async Task<string> EngineVersionAsync(string? enginePathOverride = null)
     {
         if (Runner == null && ResolveYtDlp(enginePathOverride) == null) return "";

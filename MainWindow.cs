@@ -130,19 +130,27 @@ public class MainWindow : Window
     async Task UpdateEngineQuietlyAsync()
     {
         if (_running.Count == 0) Engine.UseUpdatableFlatpakEngine();
-        if (!_state.Settings.UpdateEngineAutomatically || _running.Count > 0 || (!Engine.IsOwnEngine && !Engine.HasOldStaticFfmpeg)) return;
+        if (!_state.Settings.UpdateEngineAutomatically || _running.Count > 0) return;
+        bool engine = Engine.IsOwnEngine || Engine.HasOldStaticFfmpeg;
+        if (!engine && !Engine.HasOwnDeno) return;
         _lastEngineUpdate = DateTime.Now;
-        _engineUpdating = true;
-        string? v;
-        try
+        string? v = null;
+        if (engine)
         {
-            v = await Engine.UpdateEngineQuietlyAsync(CancellationToken.None);
-            // Older versions installed a converter twice the size; swap it for the shared build once.
-            await Engine.MoveToSharedFfmpegAsync(CancellationToken.None);
+            _engineUpdating = true;
+            try
+            {
+                v = await Engine.UpdateEngineQuietlyAsync(CancellationToken.None);
+                // Older versions installed a converter twice the size; swap it for the shared build once.
+                await Engine.MoveToSharedFfmpegAsync(CancellationToken.None);
+            }
+            finally { _engineUpdating = false; }
+            if (v != null && !_banner.IsVisible) ShowBanner($"The download engine was updated to {v}.", null, null);
+            if (v != null) _ = RefreshFooter();
         }
-        finally { _engineUpdating = false; }
-        if (v != null && !_banner.IsVisible) ShowBanner($"The download engine was updated to {v}.", null, null);
-        if (v != null) _ = RefreshFooter();
+        // The YouTube helper too, about once a month (it keeps the date itself). Downloads don't wait for it:
+        // the new copy only takes the old one's place at the end, and if that copy is busy it's tried again tomorrow.
+        _ = Engine.UpdateDenoQuietlyAsync(CancellationToken.None);
     }
 
     // ---------------- app updates ----------------
