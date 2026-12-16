@@ -340,9 +340,12 @@ public static class StartAtLogin
                 if (on)
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(LinuxAutostart)!);
+                    // A snap's program folder changes with every version, so its entry names the command;
+                    // snapd starts it at sign-in from the snap's own autostart folder (XDG_CONFIG_HOME there).
+                    var exec = Platform.IsSnap ? "clipharbor" : $"\"{Exe.Replace("\"", "\\\"")}\"";
                     File.WriteAllText(LinuxAutostart,
                         "[Desktop Entry]\nType=Application\nName=ClipHarbor\nComment=Video and audio downloader\n" +
-                        $"Exec=\"{Exe.Replace("\"", "\\\"")}\" {Flag}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n");
+                        $"Exec={exec} {Flag}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n");
                 }
                 else if (File.Exists(LinuxAutostart)) File.Delete(LinuxAutostart);
             }

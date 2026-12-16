@@ -448,5 +448,7 @@
   "{0} links couldn't be read.": "Não foi possível ler {0} links.",
   "Remove subscription": "Remover inscrição",
   "Stop following “{0}”? Videos already downloaded stay where they are.": "Deixar de seguir “{0}”? Os vídeos já baixados continuam onde estão.",
-  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "Deixar de seguir {0} inscrições? Os vídeos já baixados continuam onde estão."
+  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "Deixar de seguir {0} inscrições? Os vídeos já baixados continuam onde estão.",
+  "This is version {0}. Snap updates it automatically, or run \"snap refresh clipharbor\".": "Esta é a versão {0}. O Snap a atualiza automaticamente, ou execute \"snap refresh clipharbor\".",
+  "Version {0}. Snap updates it automatically.": "Versão {0}. O Snap a atualiza automaticamente."
 }

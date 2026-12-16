@@ -25,3 +25,9 @@ packaging/flatpak/build-dir/
 packaging/flatpak/repo/
 packaging/flatpak/flatpak-dotnet-generator.py
 packaging/flatpak/builddir/
+
+# Snap test builds (packaging/snap/README.md)
+*.snap
+/parts/
+/stage/
+/prime/

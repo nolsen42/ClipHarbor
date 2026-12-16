@@ -1,0 +1,122 @@
+# Snap build of ClipHarbor, for the Snap Store (Ubuntu's App Center). Built by the release workflow;
+# see packaging/snap/README.md. Run "snapcraft" in the repository's top folder to build it on Linux.
+name: clipharbor
+title: ClipHarbor
+# The release workflow sets this to the release's version.
+version: '1.11.2'
+summary: Download videos and audio from YouTube and other sites
+description: |
+  ClipHarbor is a free downloader for videos and audio from YouTube and the many other sites
+  yt-dlp supports. Paste a link and pick what you want: there are no ads, no accounts and no limits.
+
+  - Video in MP4, MKV or WebM, up to 8K, or audio as MP3, M4A, Opus, FLAC or WAV
+  - Whole playlists and channels at once
+  - Subscriptions that fetch new videos from channels you follow
+  - Download just part of a video, or turn it into a GIF or WebP
+  - Shrink a video to fit a size limit, such as Discord's
+  - Subtitles, thumbnails and details saved into the file
+  - Skip sponsor segments in YouTube videos with SponsorBlock
+  - A browser extension to send the page you're on to ClipHarbor
+
+  To use "Use sign-in from browser" in Settings, let ClipHarbor read your browser's sign-in once:
+
+    sudo snap connect clipharbor:browser-sign-in
+    sudo snap connect clipharbor:password-manager-service
+
+  Only download videos you have the right to keep.
+license: MIT
+website: https://nolsen42.github.io/ClipHarbor/
+source-code: https://github.com/nolsen42/ClipHarbor
+issues: https://github.com/nolsen42/ClipHarbor/issues
+icon: snap/gui/clipharbor.png
+
+base: core24
+grade: stable
+confinement: strict
+
+platforms:
+  amd64:
+  arm64:
+
+apps:
+  clipharbor:
+    command: lib/clipharbor/ClipHarbor
+    # Desktop libraries (GTK, fonts, X11/Wayland) and the portals, from the shared GNOME runtime snap.
+    extensions: [gnome]
+    # (The menu entry, with the clipharbor:// links, is snap/gui/clipharbor.desktop.)
+    # "Start hidden in the tray at sign-in": ClipHarbor writes this file in the snap's
+    # ~/snap/clipharbor/current/.config/autostart folder, and snapd starts it from there.
+    autostart: clipharbor.desktop
+    environment:
+      # ffmpeg's libraries, including the ones Ubuntu keeps in subfolders.
+      LD_LIBRARY_PATH: $SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR:$SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/blas:$SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/lapack:$SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/pulseaudio:$LD_LIBRARY_PATH
+      # .NET's write-xor-execute memory mapping can be refused inside the snap sandbox.
+      DOTNET_EnableWriteXorExecute: '0'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    plugs:
+      - network
+      # Downloads go to Videos/ClipHarbor (or Music, Downloads, any folder in your home).
+      - home
+      - removable-media
+      # Tray icon (StatusNotifierItem), so subscriptions and downloads keep going with the window closed.
+      - unity7
+      # "Use sign-in from browser" (yt-dlp --cookies-from-browser). Not connected by itself; see the description.
+      - browser-sign-in
+      - password-manager-service
+
+plugs:
+  browser-sign-in:
+    interface: personal-files
+    read:
+      - $HOME/.mozilla/firefox
+      - $HOME/snap/firefox/common/.mozilla/firefox
+      - $HOME/.config/mozilla/firefox
+      - $HOME/.config/google-chrome
+      - $HOME/.config/chromium
+      - $HOME/.config/BraveSoftware/Brave-Browser
+      - $HOME/.config/microsoft-edge
+      - $HOME/.config/opera
+      - $HOME/.config/vivaldi
+
+parts:
+  # ---- ffmpeg (Ubuntu's, with H.264, MP3, Opus, VP9 and WebP), plus what notices and the app need ----
+  tools:
+    plugin: nil
+    stage-packages:
+      - ffmpeg
+      - libnotify-bin
+      - libicu74
+      - libice6
+      - libsm6
+
+  # ---- yt-dlp, the download engine (the zipapp, run by the Python that comes with it) ----
+  # Each build takes the newest yt-dlp; the app also keeps its own copy updated daily.
+  yt-dlp:
+    plugin: nil
+    build-packages: [curl, ca-certificates]
+    stage-packages:
+      - python3
+      # Reading Chrome-family browsers' sign-in (their keyring), and thumbnails in audio files.
+      - python3-secretstorage
+      - python3-mutagen
+    override-build: |
+      curl -fsSL -o yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp
+      install -Dm755 yt-dlp "$CRAFT_PART_INSTALL/bin/yt-dlp"
+
+  # ---- ClipHarbor itself ----
+  clipharbor:
+    plugin: nil
+    source: .
+    build-packages: [curl, ca-certificates, libicu-dev]
+    override-build: |
+      case "$CRAFT_ARCH_BUILD_FOR" in
+        arm64) rid=linux-arm64 ;;
+        *)     rid=linux-x64 ;;
+      esac
+      # A checkout built on another system may bring its own build folders along.
+      rm -rf bin obj
+      curl -fsSL https://dot.net/v1/dotnet-install.sh -o "$CRAFT_PART_BUILD/dotnet-install.sh"
+      bash "$CRAFT_PART_BUILD/dotnet-install.sh" --channel 10.0 --install-dir "$CRAFT_PART_BUILD/.dotnet"
+      export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+      "$CRAFT_PART_BUILD/.dotnet/dotnet" publish ClipHarbor.csproj -c Release --runtime "$rid" --self-contained true \
+        -p:DebugType=none "-p:Version=$CRAFT_PROJECT_VERSION" -o "$CRAFT_PART_INSTALL/lib/clipharbor"

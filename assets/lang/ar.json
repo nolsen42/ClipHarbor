@@ -448,5 +448,7 @@
   "{0} links couldn't be read.": "تعذّرت قراءة {0} روابط.",
   "Remove subscription": "إزالة الاشتراك",
   "Stop following “{0}”? Videos already downloaded stay where they are.": "هل تريد إلغاء متابعة «{0}»؟ تبقى الفيديوهات التي نُزّلت في مكانها.",
-  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "هل تريد إلغاء متابعة {0} اشتراكات؟ تبقى الفيديوهات التي نُزّلت في مكانها."
+  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "هل تريد إلغاء متابعة {0} اشتراكات؟ تبقى الفيديوهات التي نُزّلت في مكانها.",
+  "This is version {0}. Snap updates it automatically, or run \"snap refresh clipharbor\".": "هذا هو الإصدار {0}. يحدّثه Snap تلقائيًا، أو شغّل الأمر \"snap refresh clipharbor\".",
+  "Version {0}. Snap updates it automatically.": "الإصدار {0}. يحدّثه Snap تلقائيًا."
 }

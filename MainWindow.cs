@@ -161,10 +161,12 @@ public class MainWindow : Window
     /// <summary>Looks for a newer release on GitHub. Automatic checks stay quiet unless one is found.</summary>
     public async Task CheckForUpdateAsync(bool manual)
     {
-        if (Platform.IsFlatpak)
+        if (Platform.UpdatedBySystem)
         {
-            // Flatpak updates the app with the rest of the system (from the ClipHarbor Flatpak repository).
-            if (manual) await Dialog.Info(this, "Updates", $"This is version {Updater.CurrentText}. Updates come through your software center (Discover or GNOME Software) or the \"flatpak update\" command.");
+            // Flatpak and snap update the app with the rest of the system (the ClipHarbor Flatpak repository, the Snap Store).
+            if (manual) await Dialog.Info(this, "Updates", Platform.IsSnap
+                ? $"This is version {Updater.CurrentText}. Snap updates it automatically, or run \"snap refresh clipharbor\"."
+                : $"This is version {Updater.CurrentText}. Updates come through your software center (Discover or GNOME Software) or the \"flatpak update\" command.");
             return;
         }
         if (_readyProgram != null) { if (manual) ShowRestartBanner(); return; }

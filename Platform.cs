@@ -38,6 +38,22 @@ public static class Platform
     /// the system, comes with its own yt-dlp and ffmpeg, and reaches the desktop through portals.</summary>
     public static bool IsFlatpak { get; } = IsLinux && File.Exists("/.flatpak-info");
 
+    /// <summary>Running as a snap (from the Snap Store, snap/snapcraft.yaml). Like the Flatpak it's read-only, updated
+    /// by the system and comes with its own yt-dlp and ffmpeg; the Deno helper still installs as usual.</summary>
+    public static bool IsSnap { get; } = IsLinux && Environment.GetEnvironmentVariable("SNAP_NAME") is { Length: > 0 }
+        && Environment.GetEnvironmentVariable("SNAP") is { Length: > 0 };
+
+    /// <summary>Flatpak or snap: the app is updated by the system, never by its own updater.</summary>
+    public static bool UpdatedBySystem => IsFlatpak || IsSnap;
+
+    /// <summary>The yt-dlp that comes with a Flatpak or snap (it can't change; a copy in ToolsDir updates itself).</summary>
+    public static string? BundledEngine => IsFlatpak ? "/app/bin/yt-dlp"
+        : IsSnap ? Path.Combine(Environment.GetEnvironmentVariable("SNAP")!, "bin", "yt-dlp") : null;
+
+    /// <summary>The person's real home folder. A snap's HOME is its own folder under ~/snap.</summary>
+    public static string RealHome =>
+        IsSnap && Environment.GetEnvironmentVariable("SNAP_REAL_HOME") is { Length: > 0 } real ? real : Home;
+
     /// <summary>The program file to start, register or replace: the .AppImage when there is one.</summary>
     public static string? AppPath => AppImage ?? Environment.ProcessPath;
 
@@ -68,6 +84,10 @@ public static class Platform
         {
             // CLIPHARBOR_TOOLS_DIR lets testers try engine installs without touching the real copy.
             var d = Environment.GetEnvironmentVariable("CLIPHARBOR_TOOLS_DIR") is { Length: > 0 } custom ? custom
+                // A snap's own folder is copied for every new version it gets; the tools (Deno is big) go
+                // in the folder that all versions share instead.
+                : IsSnap && Environment.GetEnvironmentVariable("SNAP_USER_COMMON") is { Length: > 0 } common
+                ? Path.Combine(common, "tools")
                 : IsMac
                 ? Path.Combine(Home, "Library", "Application Support", "ClipHarbor", "tools")
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipHarbor", "tools");
@@ -83,8 +103,8 @@ public static class Platform
         if (IsMac) v = Path.Combine(Home, "Movies");
         if (string.IsNullOrEmpty(v) || (IsLinux && !Directory.Exists(v)))
         {
-            var guess = Path.Combine(Home, "Videos");
-            v = Directory.Exists(guess) || !IsLinux ? guess : Home;
+            var guess = Path.Combine(RealHome, "Videos");
+            v = Directory.Exists(guess) || !IsLinux ? guess : RealHome;
         }
         return v;
     }

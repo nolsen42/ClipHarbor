@@ -421,6 +421,42 @@ jobs:
           path: flatpak-${{ matrix.arch }}.tar
           retention-days: 3
 
+  # Releases only: the snap (snap/snapcraft.yaml) for the Snap Store, one build per processor type.
+  snap:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04,     arch: amd64, name: linux-x64 }
+          - { os: ubuntu-24.04-arm, arch: arm64, name: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set the version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          sed -i "s/^version: .*/version: '${VERSION%%-*}'/" snap/snapcraft.yaml
+          grep '^version:' snap/snapcraft.yaml
+
+      - id: build
+        uses: snapcore/action-build@v1
+
+      - name: Name the file
+        run: |
+          mkdir -p dist-snap
+          cp "${{ steps.build.outputs.snap }}" dist-snap/ClipHarbor-${{ matrix.name }}.snap
+          ls -la dist-snap
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: snap-${{ matrix.arch }}
+          path: dist-snap/
+          retention-days: 3
+
   # Releases: attach every build. For the Run workflow button, also create the tag and the release.
   release:
     # A failed Android build doesn't hold up the desktop release (it just has no APK).
@@ -521,6 +557,40 @@ jobs:
           ls -la . site
           gh release upload "$TAG" ClipHarbor-flatpak-repo.tar ClipHarbor-linux-x64.flatpak ClipHarbor-linux-arm64.flatpak --clobber --repo "$GITHUB_REPOSITORY"
           echo "published=true" >> "$GITHUB_OUTPUT"
+
+  # Releases: the snaps go on the release, and into the Snap Store's stable channel when the secret
+  # SNAPCRAFT_STORE_CREDENTIALS is set (packaging/snap/README.md). A failure here doesn't touch the rest of the release.
+  snap-publish:
+    needs: [plan, snap, release]
+    if: always() && needs.snap.result == 'success' && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: snap-*
+          path: snaps
+          merge-multiple: true
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          ls -la snaps
+          gh release upload "$TAG" snaps/*.snap --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Upload to the Snap Store
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        run: |
+          if [ -z "$SNAPCRAFT_STORE_CREDENTIALS" ]; then
+            echo "::warning::No SNAPCRAFT_STORE_CREDENTIALS secret is set, so the snap isn't uploaded to the Snap Store. See packaging/snap/README.md."
+            exit 0
+          fi
+          sudo snap install snapcraft --classic
+          for s in snaps/*.snap; do snapcraft upload --release=stable "$s"; done
 
   # Puts the website and the new Flatpak repository online.
   pages:

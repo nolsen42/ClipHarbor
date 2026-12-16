@@ -41,12 +41,13 @@ Get the latest version from the **[Releases page](../../releases/latest)** and d
 | Mac with Intel chip | `ClipHarbor-macos-intel.zip` | Same as above. |
 | Linux (most PCs) | `ClipHarbor-linux-x64.AppImage` | Allow it to run (right-click → Properties → "Allow executing as program", or `chmod +x ClipHarbor-linux-x64.AppImage`) and double-click it. |
 | Linux on ARM (e.g. Raspberry Pi 4/5) | `ClipHarbor-linux-arm64.AppImage` | Same as above. |
+| Ubuntu and other Linux with snaps | `sudo snap install clipharbor` | Or find ClipHarbor in Ubuntu's App Center. Updates come by themselves. See [packaging/snap](packaging/snap/README.md). |
 | Linux with Flatpak | [`clipharbor.flatpakref`](https://nolsen42.github.io/ClipHarbor/clipharbor.flatpakref) | Open it with Discover or GNOME Software, or run `flatpak install --user https://nolsen42.github.io/ClipHarbor/clipharbor.flatpakref`. Updates come with your other apps. Not on Flathub; see [packaging/flatpak](packaging/flatpak/README.md). |
 
 **Android (phones with a 64-bit ARM chip, Android 7 or newer):** download `ClipHarbor-android.apk` on your phone and open it. Android asks to allow installing apps from your browser or file manager the first time. ClipHarbor isn't in the Google Play Store, which doesn't allow YouTube downloaders. To download, press **Share** in YouTube, X, Reddit or any other app and pick **ClipHarbor**, or paste a link. Files are saved in **Download/ClipHarbor**. Long-press a finished download to share it, make a GIF, or make it small enough for Discord. ClipHarbor offers its own updates; Android asks before installing them. You can also install and update it with [Obtainium](https://github.com/ImranR98/Obtainium): add `https://github.com/nolsen42/ClipHarbor` in its "Add app" screen, or use the one-tap link on the [website](https://nolsen42.github.io/ClipHarbor/). Reading a link takes a few seconds on a phone (longer on older ones), since yt-dlp has to start up and solve YouTube's checks each time.
 **Linux without AppImage:** the `.tar.gz` files have the same program. Unpack (`tar -xzf ClipHarbor-linux-x64.tar.gz`) and run `ClipHarbor/ClipHarbor`. If the AppImage doesn't start, run it once from a terminal with `--appimage-extract-and-run` after its name; that works even where AppImages can't be opened directly. To add it to your app menu, use [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever) or AppImageLauncher.
 
-**Updates:** ClipHarbor checks this repository's Releases when it starts and once a day. When there's a newer version it shows a banner; press **Update now** to see what's new, and it downloads the update, checks it against the checksum GitHub publishes, and restarts. You can turn the automatic check off, or check by hand, under **Settings → About ClipHarbor**. If ClipHarbor can't replace itself where it's installed (for example in Program Files), it opens the download page instead. The Flatpak doesn't update itself: Discover, GNOME Software or `flatpak update` installs new versions, like your other apps.
+**Updates:** ClipHarbor checks this repository's Releases when it starts and once a day. When there's a newer version it shows a banner; press **Update now** to see what's new, and it downloads the update, checks it against the checksum GitHub publishes, and restarts. You can turn the automatic check off, or check by hand, under **Settings → About ClipHarbor**. If ClipHarbor can't replace itself where it's installed (for example in Program Files), it opens the download page instead. The Flatpak doesn't update itself: Discover, GNOME Software or `flatpak update` installs new versions, like your other apps. The snap updates itself in the background, as all snaps do.
 
 Want to try the newest changes before they're released? Every update is also built by GitHub Actions: open the **Actions** tab, pick the latest **Build** run and download your system's file from **Artifacts** (it comes wrapped in an extra `.zip`).
 
@@ -152,6 +153,7 @@ Your download list, subscriptions and settings are saved in `state.json` in:
 | macOS | `~/Library/Application Support/ClipHarbor` |
 | Linux | `~/.config/ClipHarbor` |
 | Linux (Flatpak) | `~/.var/app/io.github.nolsen42.ClipHarbor/config/ClipHarbor` |
+| Linux (snap) | `~/snap/clipharbor/current/.config/ClipHarbor` |
 
 By default, downloads go to a `ClipHarbor` folder inside your Videos folder (Movies on a Mac).
 

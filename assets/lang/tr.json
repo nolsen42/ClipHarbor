@@ -448,5 +448,7 @@
   "{0} links couldn't be read.": "{0} bağlantı okunamadı.",
   "Remove subscription": "Aboneliği kaldır",
   "Stop following “{0}”? Videos already downloaded stay where they are.": "“{0}” takibi bırakılsın mı? Zaten indirilen videolar oldukları yerde kalır.",
-  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "{0} aboneliğin takibi bırakılsın mı? Zaten indirilen videolar oldukları yerde kalır."
+  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "{0} aboneliğin takibi bırakılsın mı? Zaten indirilen videolar oldukları yerde kalır.",
+  "This is version {0}. Snap updates it automatically, or run \"snap refresh clipharbor\".": "Bu, {0} sürümü. Snap onu otomatik olarak günceller veya \"snap refresh clipharbor\" komutunu çalıştırın.",
+  "Version {0}. Snap updates it automatically.": "Sürüm {0}. Snap onu otomatik olarak günceller."
 }

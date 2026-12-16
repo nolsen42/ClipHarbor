@@ -465,6 +465,16 @@ public static class Engine
                 psi.Environment["PATH"] = string.Join(Path.PathSeparator, new[] { jsDir }.Concat(rest));
             }
         }
+        // A snap's HOME is its own folder, but yt-dlp looks for the browsers' sign-in under the real one
+        // (~/.mozilla, ~/snap/firefox, ~/.config/google-chrome…). Its cache stays in the snap's folder.
+        if (Platform.IsSnap && Path.GetFileName(exe).StartsWith("yt-dlp", StringComparison.Ordinal) && Platform.RealHome is { Length: > 0 } real)
+        {
+            var cache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } c ? c
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
+            psi.Environment["XDG_CACHE_HOME"] = cache;
+            psi.Environment["HOME"] = real;
+            psi.Environment.Remove("XDG_CONFIG_HOME");
+        }
         foreach (var a in args) psi.ArgumentList.Add(a);
         return psi;
     }
@@ -2874,13 +2884,12 @@ public static class Engine
         YtDlp is { } y && Path.GetFullPath(Path.GetDirectoryName(y) ?? "").TrimEnd(Path.DirectorySeparatorChar)
             .Equals(Path.GetFullPath(ToolsDir).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Flatpak: yt-dlp comes in /app/bin, which can't be changed. A copy in ClipHarbor's tools folder can
+    /// <summary>Flatpak and snap: yt-dlp comes with the app, which can't be changed. A copy in ClipHarbor's tools folder can
     /// update itself daily like on other systems, since sites change faster than ClipHarbor releases.</summary>
     public static void UseUpdatableFlatpakEngine()
     {
-        if (!Platform.IsFlatpak) return;
+        if (Platform.BundledEngine is not { } bundled) return;
         var own = Path.Combine(ToolsDir, "yt-dlp");
-        const string bundled = "/app/bin/yt-dlp";
         if (File.Exists(own) || !File.Exists(bundled)) return;
         try
         {

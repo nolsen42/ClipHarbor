@@ -215,9 +215,11 @@ public class SettingsDialog : Dialog
         _appStatus.Text = $"Version {Updater.CurrentText}";
         _autoUpdate.IsChecked = s.CheckAppUpdates;
         _autoInstall.IsChecked = s.InstallAppUpdates;
-        if (Platform.IsFlatpak)
+        if (Platform.UpdatedBySystem)
         {
-            _appStatus.Text = $"Version {Updater.CurrentText}. Updates come through your software center.";
+            _appStatus.Text = Platform.IsSnap
+                ? $"Version {Updater.CurrentText}. Snap updates it automatically."
+                : $"Version {Updater.CurrentText}. Updates come through your software center.";
             engineAbout.Children.Add(_appStatus);
         }
         else AddUpdateControls(engineAbout);

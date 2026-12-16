@@ -450,5 +450,7 @@
   "{0} links couldn't be read.": "Не удалось прочитать ссылок: {0}.",
   "Remove subscription": "Удалить подписку",
   "Stop following “{0}”? Videos already downloaded stay where they are.": "Отписаться от «{0}»? Уже скачанные видео останутся на месте.",
-  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "Отписаться от подписок ({0})? Уже скачанные видео останутся на месте."
+  "Stop following {0} subscriptions? Videos already downloaded stay where they are.": "Отписаться от подписок ({0})? Уже скачанные видео останутся на месте.",
+  "This is version {0}. Snap updates it automatically, or run \"snap refresh clipharbor\".": "Это версия {0}. Snap обновляет её автоматически, или выполните \"snap refresh clipharbor\".",
+  "Version {0}. Snap updates it automatically.": "Версия {0}. Snap обновляет её автоматически."
 }
