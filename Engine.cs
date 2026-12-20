@@ -436,8 +436,38 @@ public static class Engine
 
     // ---------- process helpers ----------
 
+    static int _pluginsWritten;
+
+    /// <summary>Puts ClipHarbor's yt-dlp plugins (assets/yt-dlp-plugins: videos and GIFs in Reddit comments)
+    /// where yt-dlp looks for them by itself: a yt-dlp-plugins folder next to the program. That's ClipHarbor's own
+    /// copy in the tools folder; a yt-dlp installed elsewhere is left as it is. Written once per start, and only
+    /// when the file changed.</summary>
+    static void EnsurePlugins()
+    {
+        if (Runner != null || Interlocked.Exchange(ref _pluginsWritten, 1) == 1) return;
+        try
+        {
+            var asm = typeof(Engine).Assembly;
+            var dir = Path.Combine(ToolsDir, "yt-dlp-plugins", "clipharbor", "yt_dlp_plugins", "extractor");
+            foreach (var res in asm.GetManifestResourceNames().Where(n => n.StartsWith("ClipHarbor.plugins.", StringComparison.Ordinal)))
+            {
+                using var s = asm.GetManifestResourceStream(res)!;
+                using var ms = new MemoryStream();
+                s.CopyTo(ms);
+                var bytes = ms.ToArray();
+                var target = Path.Combine(dir, res["ClipHarbor.plugins.".Length..]);
+                if (File.Exists(target) && File.ReadAllBytes(target).AsSpan().SequenceEqual(bytes)) continue;
+                Directory.CreateDirectory(dir);
+                File.WriteAllBytes(target + ".part", bytes);
+                File.Move(target + ".part", target, true);
+            }
+        }
+        catch { Interlocked.Exchange(ref _pluginsWritten, 0); } // try again next time
+    }
+
     static ProcessStartInfo Psi(string exe, IEnumerable<string> args)
     {
+        if (Path.GetFileName(exe).StartsWith("yt-dlp", StringComparison.Ordinal)) EnsurePlugins();
         var psi = new ProcessStartInfo(exe)
         {
             UseShellExecute = false,
@@ -761,9 +791,32 @@ public static class Engine
         catch { return url; }
     }
 
+    /// <summary>Reddit's share links (reddit.com/r/sub/s/AbC123) only redirect to the post or comment. That's
+    /// followed here, so the comment's own address reaches yt-dlp (and ClipHarbor's comment plugin).</summary>
+    static async Task<string> ResolveShareLinkAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            var u = new Uri(url);
+            var host = u.Host.ToLowerInvariant();
+            if (!(host == "reddit.com" || host.EndsWith(".reddit.com"))
+                || !Regex.IsMatch(u.AbsolutePath, @"^/r/[^/]+/s/[A-Za-z0-9]+/?$")) return url;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            using var req = new HttpRequestMessage(HttpMethod.Get, u);
+            using var res = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            // Where the redirect led, without Reddit's share tracking (share_id, utm_…).
+            if (res.RequestMessage?.RequestUri is { } to && to.AbsolutePath != u.AbsolutePath)
+                return to.GetLeftPart(UriPartial.Path);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { }
+        return url;
+    }
+
     public static async Task<LinkInfo> AnalyzeAsync(string url, CancellationToken ct, int playlistLimit = 0, bool forListing = false)
     {
-        url = WithoutMix(Unwrap(url));
+        url = WithoutMix(Unwrap(await ResolveShareLinkAsync(url.Trim(), ct)));
         if (!HasEngine || LooksDirect(url))
         {
             if (!HasEngine && !LooksDirect(url))

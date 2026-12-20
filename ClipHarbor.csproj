@@ -34,6 +34,8 @@
     <AvaloniaResource Include="assets\ClipHarbor.ico" />
     <!-- Translations (Lang.cs). -->
     <EmbeddedResource Include="assets\lang\*.json" LogicalName="ClipHarbor.lang.%(Filename).json" />
+    <!-- yt-dlp plugins ClipHarbor puts next to its own yt-dlp (Engine.EnsurePlugins). -->
+    <EmbeddedResource Include="assets\yt-dlp-plugins\*.py" LogicalName="ClipHarbor.plugins.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
