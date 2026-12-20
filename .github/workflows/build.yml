@@ -635,6 +635,9 @@ jobs:
               echo "$s: uploaded"
             elif grep -qi "manual review" upload.log; then
               echo "::warning::$(basename "$s") was uploaded and waits for the Snap Store's manual review. It goes to the stable channel once approved (check the Releases tab on snapcraft.io)."
+            elif grep -qi "waiting for previous upload" upload.log; then
+              # The store takes no new upload while an earlier one is still being reviewed.
+              echo "::warning::$(basename "$s") wasn't uploaded: the Snap Store is still reviewing an earlier upload. Run this job again once that review is done, or reject the older upload on dashboard.snapcraft.io to have this one reviewed instead."
             else
               echo "::error::Couldn't upload $(basename "$s") to the Snap Store."
               failed=1
