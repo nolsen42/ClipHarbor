@@ -933,7 +933,10 @@ public static class Engine
                     }
                 }
                 long size = (long)Math.Max(Num(f, "filesize"), Num(f, "filesize_approx"));
-                int h = (int)Num(f, "height");
+                // "720p" means the smaller side, as in yt-dlp's own "res": a vertical video (a Short, a phone clip)
+                // that's 720x1280 is 720p, not 1280p.
+                int h = (int)Num(f, "height"), w = (int)Num(f, "width");
+                if (w > 0 && w < h) h = w;
                 if (h > 0 && vcodec != "none" && vcodec != "images")
                 {
                     if (!info.Heights.Contains(h)) info.Heights.Add(h);
@@ -1073,7 +1076,10 @@ public static class Engine
         else
         {
             int maxH = o.TargetSizeMB > 0 && ff ? ShrinkDownloadHeight(o.TargetSizeMB, it.DurationSeconds, o.MaxHeight) : o.MaxHeight;
-            string h = maxH > 0 ? $"[height<={maxH}]" : "";
+            // The quality limits the smaller side (as yt-dlp's "res" does): the width of a vertical video, the height
+            // of a wide one. Limiting a vertical one by height would make "720p" a 404x720 video. Formats without a
+            // known shape count as wide.
+            string tall = maxH > 0 ? $"[aspect_ratio<1][width<={maxH}]" : "", wide = maxH > 0 ? $"[aspect_ratio>=?1][height<={maxH}]" : "";
             if (ff)
             {
                 var sort = maxH > 0 ? $"res:{maxH}" : "res";
@@ -1081,7 +1087,8 @@ public static class Engine
                 else if (o.Format == "webm") sort += ",vcodec:vp9,acodec:opus,ext:webm:webm";
                 // Joining copies the streams as they are, and WebM can't hold H.264/AAC: those are joined into MKV
                 // first, then converted below.
-                a.AddRange(new[] { "-f", $"bv*{h}+ba/b{h}/bv*+ba/b", "-S", sort, "--merge-output-format", o.Format == "webm" ? "webm/mkv" : o.Format });
+                var spec = maxH > 0 ? $"bv*{tall}+ba/bv*{wide}+ba/b{tall}/b{wide}/bv*+ba/b" : "bv*+ba/b";
+                a.AddRange(new[] { "-f", spec, "-S", sort, "--merge-output-format", o.Format == "webm" ? "webm/mkv" : o.Format });
                 // --merge-output-format only applies when two streams are joined; a site's single ready-made
                 // file keeps its own type. MP4 and MKV can take it as it is (MKV holds anything); WebM only
                 // holds VP8/VP9/AV1 with Opus/Vorbis, so a file in another type is converted (yt-dlp leaves
@@ -1091,7 +1098,8 @@ public static class Engine
             }
             else
             {
-                a.AddRange(new[] { "-f", o.Format is "mp4" or "webm" ? $"b{h}[ext={o.Format}]/b{h}/b" : $"b{h}/b" });
+                a.AddRange(new[] { "-f", o.Format is "mp4" or "webm" && maxH > 0 ? $"b{tall}[ext={o.Format}]/b{wide}[ext={o.Format}]/b{tall}/b{wide}/b"
+                    : o.Format is "mp4" or "webm" ? $"b[ext={o.Format}]/b" : maxH > 0 ? $"b{tall}/b{wide}/b" : "b" });
             }
         }
 
@@ -1369,6 +1377,7 @@ public static class Engine
                 if (!it.SavedSidecarSubtitles && it.SubtitleFiles.Any(p => IsMatchingSidecarFor(p, it.FilePath)))
                     it.SavedSidecarSubtitles = true;
                 it.HasSubtitles = await DetectSavedSubtitlesAsync(it, ct);
+                await AddFrameThumbnailAsync(it, ct);
                 it.Progress = 1; it.Phase = "";
                 it.ForceRedownload = false;
                 it.RedownloadTarget = "";
@@ -1421,6 +1430,7 @@ public static class Engine
                 committed = true;
             }
             it.HasSubtitles = await DetectSavedSubtitlesAsync(it, ct);
+            await AddFrameThumbnailAsync(it, ct);
             it.ForceRedownload = false;
             it.RedownloadTarget = "";
             it.PendingStageStem = "";
@@ -1667,6 +1677,36 @@ public static class Engine
     /// <summary>Caps the downloaded video height when a size limit leaves too little room for 4K/1080p, so
     /// ClipHarbor doesn't pull a huge 4K stream only to crush it down to 480p/360p — while staying uncapped
     /// whenever the budget (&gt;= 4 Mbps) can plausibly keep native or re-encoded 4K/1440p.</summary>
+    /// <summary>Pictures taken from downloaded videos that came without a thumbnail (AddFrameThumbnailAsync).
+    /// Ones whose download is gone from the list are removed when ClipHarbor starts (AppState.Load).</summary>
+    public static string ThumbsDir => Path.Combine(Platform.DataDir, "thumbs");
+
+    /// <summary>A video that came without a thumbnail (a Reddit comment video, a direct file link) gets a frame
+    /// from itself, about a second in, so its row isn't a blank tile. Never fails the download.</summary>
+    static async Task AddFrameThumbnailAsync(DownloadItem it, CancellationToken ct)
+    {
+        if (Runner != null || it.ThumbnailUrl.Length > 0 || it.Options.Kind == MediaKind.Audio
+            || string.IsNullOrEmpty(it.FilePath) || !File.Exists(it.FilePath) || Ffmpeg is not { } ff) return;
+        try
+        {
+            Directory.CreateDirectory(ThumbsDir);
+            var target = Path.Combine(ThumbsDir, it.Id + ".jpg");
+            using var quick = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            quick.CancelAfter(TimeSpan.FromSeconds(20));
+            var at = it.DurationSeconds > 2 ? "1" : "0";
+            var (code, _, _) = await RunProcessOnceAsync(ff, new[] { "-hide_banner", "-nostdin", "-y", "-ss", at, "-i", it.FilePath,
+                "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "4", target }, quick.Token);
+            if (code == 0 && File.Exists(target) && new FileInfo(target).Length > 0) it.ThumbnailUrl = target;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { }
+    }
+
+    /// <summary>ffmpeg's scale filter for a shrunk copy: the smaller side at most <paramref name="maxSide"/> (the height
+    /// of a wide video, the width of a vertical one), the other side following, both even, never made bigger.</summary>
+    static string ShrinkScale(int maxSide) =>
+        $"scale='if(gte(iw,ih),-2,trunc(min({maxSide},iw)/2)*2)':'if(gte(iw,ih),trunc(min({maxSide},ih)/2)*2,-2)'";
+
     public static int ShrinkDownloadHeight(int targetSizeMb, double durationSeconds, int chosenMaxHeight)
     {
         if (targetSizeMb <= 0) return chosenMaxHeight;
@@ -1780,7 +1820,7 @@ public static class Engine
                         if (videoKbps < 60) break;
                         int maxH = ShrinkHeightForBitrate(videoKbps);
                         if (height > 0) maxH = Math.Min(maxH, height);
-                        var vf = $"scale=-2:'trunc(min({maxH},ih)/2)*2'";
+                        var vf = ShrinkScale(maxH);
                         var args = new List<string>
                         {
                             "-hide_banner", "-nostdin", "-y", "-i", source, "-map", "0:V:0", "-vf", vf,
@@ -1823,7 +1863,7 @@ public static class Engine
                     // Fewer pixels when there's little room per second keeps it sharp instead of blocky.
                     int maxH = ShrinkHeightForBitrate(videoKbps);
                     if (height > 0) maxH = Math.Min(maxH, height);
-                    var vf = $"scale=-2:'trunc(min({maxH},ih)/2)*2'";
+                    var vf = ShrinkScale(maxH);
                     // 0:V is the video itself, not an embedded cover picture.
                     var common = new List<string> { "-hide_banner", "-nostdin", "-y", "-i", source, "-map", "0:V:0", "-vf", vf, "-c:v", "libx264", "-preset", "medium",
                         "-pix_fmt", "yuv420p",

@@ -221,6 +221,13 @@ public class AppState
             if (string.IsNullOrWhiteSpace(o.Folder)) o.Folder = DefaultFolder();
         foreach (var it in s.Items)
             if (it.Status == ItemStatus.Downloading) it.Status = resumeInterrupted ? ItemStatus.Queued : ItemStatus.Paused;
+        // Pictures taken from videos (Engine.AddFrameThumbnailAsync) whose downloads are no longer in the list.
+        var keep = s.Items.Select(i => i.ThumbnailUrl).Where(t => t.Length > 0).ToHashSet(StringComparer.Ordinal);
+        _ = Task.Run(() =>
+        {
+            try { foreach (var f in Directory.EnumerateFiles(Engine.ThumbsDir, "*.jpg")) if (!keep.Contains(f)) File.Delete(f); }
+            catch { }
+        });
         return s;
     }
 
