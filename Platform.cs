@@ -101,6 +101,10 @@ public static class Platform
         if (AndroidVideosDir != null) return AndroidVideosDir();
         var v = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         if (IsMac) v = Path.Combine(Home, "Movies");
+        // In a snap, HOME is the snap's own folder, which is copied for every update and removed later; the same
+        // folder in the real home is the one people mean (it may have a local name, like ~/Vidéos).
+        if (IsSnap && v.Length > 0 && RealHome != Home && Path.GetRelativePath(Home, v) is { } rel && !rel.StartsWith("..") && !Path.IsPathRooted(rel))
+            v = Path.Combine(RealHome, rel);
         if (string.IsNullOrEmpty(v) || (IsLinux && !Directory.Exists(v)))
         {
             var guess = Path.Combine(RealHome, "Videos");

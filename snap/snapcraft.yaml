@@ -73,6 +73,8 @@ plugs:
       - $HOME/.config/mozilla/firefox
       - $HOME/.config/google-chrome
       - $HOME/.config/chromium
+      # Ubuntu's Chromium is itself a snap (ClipHarbor names this folder to yt-dlp, which doesn't look there).
+      - $HOME/snap/chromium/common/chromium
       - $HOME/.config/BraveSoftware/Brave-Browser
       - $HOME/.config/microsoft-edge
       - $HOME/.config/opera

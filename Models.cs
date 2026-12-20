@@ -221,11 +221,20 @@ public class AppState
             if (string.IsNullOrWhiteSpace(o.Folder)) o.Folder = DefaultFolder();
         foreach (var it in s.Items)
             if (it.Status == ItemStatus.Downloading) it.Status = resumeInterrupted ? ItemStatus.Queued : ItemStatus.Paused;
-        // Pictures taken from videos (Engine.AddFrameThumbnailAsync) whose downloads are no longer in the list.
-        var keep = s.Items.Select(i => i.ThumbnailUrl).Where(t => t.Length > 0).ToHashSet(StringComparer.Ordinal);
+        // Pictures taken from videos (Engine.AddFrameThumbnailAsync). The data folder can move: a snap's is
+        // copied to a new folder with every update. So they're found by file name in today's thumbs folder, and
+        // the ones whose downloads are no longer in the list are removed.
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var it in s.Items)
+            if (Path.IsPathRooted(it.ThumbnailUrl) && Path.GetFileName(Path.GetDirectoryName(it.ThumbnailUrl)) == "thumbs")
+            {
+                var name = Path.GetFileName(it.ThumbnailUrl);
+                it.ThumbnailUrl = Path.Combine(Engine.ThumbsDir, name);
+                keep.Add(name);
+            }
         _ = Task.Run(() =>
         {
-            try { foreach (var f in Directory.EnumerateFiles(Engine.ThumbsDir, "*.jpg")) if (!keep.Contains(f)) File.Delete(f); }
+            try { foreach (var f in Directory.EnumerateFiles(Engine.ThumbsDir, "*.jpg")) if (!keep.Contains(Path.GetFileName(f))) File.Delete(f); }
             catch { }
         });
         return s;

@@ -305,7 +305,7 @@ public static class Engine
         return m.Success && Version.TryParse(m.Groups[1].Value, out var v) && v >= (isDeno ? MinDenoVersion : MinNodeVersion);
     }
 
-    static volatile bool _jsRuntimesUnsupported;
+    static volatile bool _jsRuntimesUnsupported, _pluginDirsUnsupported;
 
     public static void ForgetTools()
     {
@@ -315,7 +315,7 @@ public static class Engine
             _jsFound = DateTime.MinValue;
             _jsGen++;
             JsRuntimeCache.Clear();
-            _jsRuntimesUnsupported = false;
+            _jsRuntimesUnsupported = _pluginDirsUnsupported = false;
             _hwProbedPath = null;
             _hwEncoder = null;
         }
@@ -438,17 +438,19 @@ public static class Engine
 
     static int _pluginsWritten;
 
-    /// <summary>Puts ClipHarbor's yt-dlp plugins (assets/yt-dlp-plugins: videos and GIFs in Reddit comments)
-    /// where yt-dlp looks for them by itself: a yt-dlp-plugins folder next to the program. That's ClipHarbor's own
-    /// copy in the tools folder; a yt-dlp installed elsewhere is left as it is. Written once per start, and only
-    /// when the file changed.</summary>
+    static string PluginsDir => Path.Combine(ToolsDir, "yt-dlp-plugins");
+
+    /// <summary>Puts ClipHarbor's yt-dlp plugins (assets/yt-dlp-plugins: videos and GIFs in Reddit comments) in the
+    /// tools folder. ClipHarbor's own yt-dlp finds them there by itself (next to the program); any other one (the
+    /// snap's or Flatpak's own, a system install) is pointed to them with --plugin-dirs (CommonArgs). Written once
+    /// per start, and only when the file changed.</summary>
     static void EnsurePlugins()
     {
         if (Runner != null || Interlocked.Exchange(ref _pluginsWritten, 1) == 1) return;
         try
         {
             var asm = typeof(Engine).Assembly;
-            var dir = Path.Combine(ToolsDir, "yt-dlp-plugins", "clipharbor", "yt_dlp_plugins", "extractor");
+            var dir = Path.Combine(PluginsDir, "clipharbor", "yt_dlp_plugins", "extractor");
             foreach (var res in asm.GetManifestResourceNames().Where(n => n.StartsWith("ClipHarbor.plugins.", StringComparison.Ordinal)))
             {
                 using var s = asm.GetManifestResourceStream(res)!;
@@ -548,7 +550,7 @@ public static class Engine
     {
         var a = new List<string> { "--encoding", "utf-8", "--no-warnings" };
         a.AddRange(ProxyArgs());
-        if (signIn && BrowserChosen) { a.Add("--cookies-from-browser"); a.Add(Settings.CookiesBrowser.Trim().ToLowerInvariant()); }
+        if (signIn && BrowserChosen) { a.Add("--cookies-from-browser"); a.Add(CookieBrowser()); }
         // (youtubedl-android passes its own ffmpeg to yt-dlp.)
         var ff = Runner == null ? Ffmpeg : null;
         if (ff != null) { a.Add("--ffmpeg-location"); a.Add(Path.GetDirectoryName(ff)!); }
@@ -559,15 +561,42 @@ public static class Engine
             if (Deno is { } deno) { a.Add("--js-runtimes"); a.Add("deno:" + deno); }
             else if (Node is { } node) { a.Add("--js-runtimes"); a.Add("node:" + node); }
         }
+        // ClipHarbor's plugins, for a yt-dlp that isn't ClipHarbor's own copy (that one finds them by itself;
+        // loading them twice does no harm). yt-dlp older than 2025 has no --plugin-dirs and is run without it.
+        if (Runner == null && !_pluginDirsUnsupported) { a.Add("--plugin-dirs"); a.Add(PluginsDir); }
         return a;
     }
 
-    static bool IsJsRuntimesUnsupported(string stderr) =>
-        stderr.Contains("no such option: --js-runtimes", StringComparison.OrdinalIgnoreCase);
-
-    static List<string>? StripJsRuntimes(IList<string> args)
+    /// <summary>The browser for --cookies-from-browser. Ubuntu's Chromium is a snap that keeps its profile under
+    /// ~/snap/chromium, where yt-dlp doesn't look, so that folder is named when it's the one there is.</summary>
+    static string CookieBrowser()
     {
-        int i = args.IndexOf("--js-runtimes");
+        var b = Settings.CookiesBrowser.Trim().ToLowerInvariant();
+        if (b == "chromium" && Platform.IsLinux)
+        {
+            var snapProfile = Path.Combine(Platform.RealHome, "snap", "chromium", "common", "chromium");
+            if (!Directory.Exists(Path.Combine(Platform.RealHome, ".config", "chromium")) && Directory.Exists(snapProfile))
+                return "chromium:" + snapProfile;
+        }
+        return b;
+    }
+
+    /// <summary>An option this yt-dlp is too old for: it stops with "no such option" before doing anything.</summary>
+    static string? UnsupportedOption(string stderr) =>
+        stderr.Contains("no such option: --js-runtimes", StringComparison.OrdinalIgnoreCase) ? "--js-runtimes"
+        : stderr.Contains("no such option: --plugin-dirs", StringComparison.OrdinalIgnoreCase) ? "--plugin-dirs"
+        : null;
+
+    /// <summary>Remembers not to pass <paramref name="option"/> again until the engine changes.</summary>
+    static void MarkUnsupported(string option)
+    {
+        if (option == "--js-runtimes") _jsRuntimesUnsupported = true;
+        else _pluginDirsUnsupported = true;
+    }
+
+    static List<string>? StripOption(IList<string> args, string option)
+    {
+        int i = args.IndexOf(option);
         if (i < 0) return null;
         var next = new List<string>(args.Count);
         for (int k = 0; k < args.Count; k++)
@@ -609,10 +638,13 @@ public static class Engine
                 : "That engine file wasn't found. Check the path or clear it to find one automatically.");
         var argList = args as IList<string> ?? args.ToList();
         var res = await RunProcessOnceAsync(exe, argList, ct);
-        if (res.code != 0 && IsJsRuntimesUnsupported(res.stderr) && StripJsRuntimes(argList) is { } stripped)
+        // An older yt-dlp stops at the first option it doesn't know; there are two that may need leaving out.
+        for (int tries = 0; tries < 2 && res.code != 0 && UnsupportedOption(res.stderr) is { } opt
+            && StripOption(argList, opt) is { } stripped; tries++)
         {
-            _jsRuntimesUnsupported = true;
-            res = await RunProcessOnceAsync(exe, stripped, ct);
+            MarkUnsupported(opt);
+            argList = stripped;
+            res = await RunProcessOnceAsync(exe, argList, ct);
         }
         return res;
     }
@@ -800,7 +832,7 @@ public static class Engine
             var u = new Uri(url);
             var host = u.Host.ToLowerInvariant();
             if (!(host == "reddit.com" || host.EndsWith(".reddit.com"))
-                || !Regex.IsMatch(u.AbsolutePath, @"^/r/[^/]+/s/[A-Za-z0-9]+/?$")) return url;
+                || !Regex.IsMatch(u.AbsolutePath, @"^/(?:r|u|user)/[^/]+/s/[A-Za-z0-9]+/?$")) return url;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
             using var req = new HttpRequestMessage(HttpMethod.Get, u);
@@ -1052,7 +1084,9 @@ public static class Engine
         if (o.Kind == MediaKind.Animation)
         {
             // Only the picture is needed; prefer a single ready-made file so nothing has to be joined.
-            a.AddRange(new[] { "-f", "bv*[height<=1080][ext=mp4]/b[height<=1080][ext=mp4]/bv*[height<=1080]/b[height<=1080]/bv*/b" });
+            // At most 1080p, counted on the smaller side as for videos, so a vertical one isn't cut to 608 px wide.
+            const string tall = "[aspect_ratio<1][width<=1080]", wide = "[aspect_ratio>=?1][height<=1080]";
+            a.AddRange(new[] { "-f", $"bv*{tall}[ext=mp4]/bv*{wide}[ext=mp4]/b{tall}[ext=mp4]/b{wide}[ext=mp4]/bv*{tall}/bv*{wide}/b{tall}/b{wide}/bv*/b" });
         }
         else if (o.Kind == MediaKind.Audio)
         {
@@ -2330,9 +2364,9 @@ public static class Engine
         if (p.ExitCode != 0)
         {
             string e; lock (err) e = err.ToString();
-            if (IsJsRuntimesUnsupported(e) && dlArgs.Contains("--js-runtimes"))
+            if (UnsupportedOption(e) is { } opt && dlArgs.Contains(opt))
             {
-                _jsRuntimesUnsupported = true;
+                MarkUnsupported(opt);
                 await YtDlpOnceAsync(it, signIn, ct, folderOverride, premiumClients);
                 return;
             }
@@ -2779,6 +2813,8 @@ public static class Engine
                 Platform.MakeExecutable(part);
                 File.Move(part, target, true);
             }, ct);
+            // A fresh copy is the newest one: the monthly update check (UpdateDenoQuietlyAsync) starts from here.
+            try { File.WriteAllText(DenoCheckedMarker, ""); } catch { }
         }
         finally
         {
@@ -2969,7 +3005,7 @@ public static class Engine
     public static async Task<string> UpdateEngineAsync(CancellationToken ct, string? proxyOverride = null, string? enginePathOverride = null)
     {
         var (code, o, e) = await RunAsync(UpdateArgs(proxyOverride), ct, enginePathOverride);
-        if (code == 0) _jsRuntimesUnsupported = false;
+        if (code == 0) _jsRuntimesUnsupported = _pluginDirsUnsupported = false;
         var text = (o + "\n" + e).Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0) ?? "";
         return code == 0 ? (text.Length > 0 ? text : "Engine is up to date.") : CleanError(e);
     }
@@ -3004,7 +3040,7 @@ public static class Engine
         {
             var (code, o, e) = await RunAsync(UpdateArgs(), ct);
             if (code != 0) return null;
-            _jsRuntimesUnsupported = false;
+            _jsRuntimesUnsupported = _pluginDirsUnsupported = false;
             var m = System.Text.RegularExpressions.Regex.Match(o + "\n" + e, @"Updated yt-dlp to (\S+)");
             return m.Success ? m.Groups[1].Value : null;
         }
@@ -3018,6 +3054,8 @@ public static class Engine
 
     static int _denoUpdating;
 
+    static string DenoCheckedMarker => Path.Combine(ToolsDir, "deno.checked");
+
     /// <summary>About once a month, swaps ClipHarbor's own Deno for the newest release when there is one (the same
     /// one a fresh install gets). yt-dlp asks for newer Deno versions from time to time; an old copy would then
     /// quietly stop Premium audio and signed-in YouTube. Returns the new version, or null when nothing changed.</summary>
@@ -3026,7 +3064,7 @@ public static class Engine
         if (!HasOwnDeno || Interlocked.Exchange(ref _denoUpdating, 1) == 1) return null;
         try
         {
-            var marker = Path.Combine(ToolsDir, "deno.checked");
+            var marker = DenoCheckedMarker;
             if (File.Exists(marker) && DateTime.UtcNow - File.GetLastWriteTimeUtc(marker) < TimeSpan.FromDays(30)) return null;
 
             Version? current = null;

@@ -119,7 +119,7 @@ public static class Thumbs
             try
             {
                 // A picture ClipHarbor took from the video itself is a file here; the rest come from the site.
-                var bytes = Path.IsPathRooted(url) && File.Exists(url) ? await File.ReadAllBytesAsync(url) : await Engine.Http.GetByteArrayAsync(url);
+                var bytes = Path.IsPathRooted(url) ? await File.ReadAllBytesAsync(url) : await Engine.Http.GetByteArrayAsync(url);
                 using var ms = new MemoryStream(bytes);
                 Cache[url] = Bitmap.DecodeToWidth(ms, 320);
                 Dispatcher.UIThread.Post(() => Loaded?.Invoke());

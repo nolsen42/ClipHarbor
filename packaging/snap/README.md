@@ -29,7 +29,7 @@ In a snap, ClipHarbor notices where it's running (`Platform.IsSnap`):
 | `network` | Downloading | Automatically |
 | `home`, `removable-media` | Saving to your folders and to USB drives | `home` automatically. Drives need `sudo snap connect clipharbor:removable-media`. |
 | `unity7`, plus the desktop ones from the GNOME extension | Window, tray icon, notices, file picker | Automatically |
-| `browser-sign-in` (personal-files, read-only) | "Use sign-in from browser": the cookies of Firefox, Chrome, Chromium, Brave, Edge, Opera and Vivaldi | By hand: `sudo snap connect clipharbor:browser-sign-in` |
+| `browser-sign-in` (personal-files, read-only) | "Use sign-in from browser": the cookies of Firefox, Chrome, Chromium, Brave, Edge, Opera and Vivaldi (including Ubuntu's Firefox and Chromium snaps) | By hand: `sudo snap connect clipharbor:browser-sign-in` |
 | `password-manager-service` | The keyring that Chrome-family browsers lock their cookies with | By hand: `sudo snap connect clipharbor:password-manager-service` |
 
 The store reviews snaps that ask for `personal-files` and `password-manager-service` by hand. The first upload waits for that review. You can ask the reviewers on the [Snapcraft forum](https://forum.snapcraft.io/c/store-requests/19) to connect `browser-sign-in` automatically.
@@ -84,6 +84,6 @@ What to check:
 - Start-at-login works (turn it on, sign out and back in).
 - Settings shows no app updater.
 - `clipharbor://` links from the browser extension open it.
-- With `browser-sign-in` connected, "Use sign-in from browser" works with Firefox, including Ubuntu's Firefox snap.
+- With `browser-sign-in` connected, "Use sign-in from browser" works with Firefox, including Ubuntu's Firefox snap, and with Ubuntu's Chromium snap.
 
 Remove it with `sudo snap remove clipharbor`.

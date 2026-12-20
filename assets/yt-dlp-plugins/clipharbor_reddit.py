@@ -25,7 +25,7 @@ class RedditCommentIE(_RedditBase):
     IE_NAME = 'reddit:comment'
     IE_DESC = 'Videos and GIFs in Reddit comments (ClipHarbor)'
     # /r/sub/comments/<post>/comment/<comment>/ (new style) or /r/sub/comments/<post>/<title>/<comment>/ (old style)
-    _VALID_URL = (r'https?://(?:\w+\.)?reddit(?:media)?\.com/(?P<slug>(?:(?:r|user)/[^/]+/)?comments/(?P<id>[^/?#&]+))'
+    _VALID_URL = (r'https?://(?:\w+\.)?reddit(?:media)?\.com/(?P<slug>(?:(?:r|u|user)/[^/]+/)?comments/(?P<id>[^/?#&]+))'
                   r'/(?:comment|[^/?#&]+)/(?P<comment_id>[a-z0-9]+)/?(?:[?#]|$)')
     _TESTS = []
 
@@ -80,37 +80,41 @@ class RedditCommentIE(_RedditBase):
             'webpage_url': f'https://www.reddit.com/{slug}/comment/{comment_id}/',
         }
 
-        entries = []
+        # First the list of everything in the comment, then the formats of what's asked for. Counting all of them
+        # even when one is asked for (ch_media) keeps its name the same as in the list: "Title (2 of 3)".
+        found = []  # (id, kind, media_metadata entry or None)
 
-        def add_video(media_id, hls_url, dash_url):
+        # Videos linked in the comment's text (how Reddit's own comment uploads appear).
+        text = (comment.get('body') or '') + ' ' + unescapeHTML(comment.get('body_html') or '')
+        for m in re.finditer(r'reddit\.com/link/[a-z0-9]+/video/([a-z0-9]+)|v\.redd\.it/([a-z0-9]+)', text):
+            vid = m.group(1) or m.group(2)
+            if vid not in (f[0] for f in found):
+                found.append((vid, 'linked', None))
+        for media in traverse_obj(comment, ('media_metadata', ...), expected_type=dict):
+            media_id = media.get('id')
+            if media_id and media.get('e') in ('RedditVideo', 'AnimatedImage') and media_id not in (f[0] for f in found):
+                found.append((media_id, media['e'], media))
+
+        def video_formats(media_id, hls_url, dash_url):
             formats = []
             if hls_url:
                 formats.extend(self._extract_m3u8_formats(hls_url, media_id, 'mp4', m3u8_id='hls', fatal=False))
             if dash_url:
                 formats.extend(self._extract_mpd_formats(dash_url, media_id, mpd_id='dash', fatal=False))
-            if formats:
-                entries.append({**info, 'id': media_id, 'display_id': comment_id, 'formats': formats, '_media': media_id})
+            return formats
 
-        # Videos linked in the comment's text (how Reddit's own comment uploads appear).
-        text = (comment.get('body') or '') + ' ' + unescapeHTML(comment.get('body_html') or '')
-        linked = []
-        for m in re.finditer(r'reddit\.com/link/[a-z0-9]+/video/([a-z0-9]+)|v\.redd\.it/([a-z0-9]+)', text):
-            vid = m.group(1) or m.group(2)
-            if vid not in linked:
-                linked.append(vid)
-        for vid in linked:
-            if not only or vid == only:
-                add_video(vid, f'https://v.redd.it/{vid}/HLSPlaylist.m3u8', f'https://v.redd.it/{vid}/DASHPlaylist.mpd')
-
-        for media in traverse_obj(comment, ('media_metadata', ...), expected_type=dict):
-            kind, media_id = media.get('e'), media.get('id')
-            if not media_id or media_id in linked or (only and media_id != only):
+        entries = []
+        for n, (media_id, kind, media) in enumerate(found, 1):
+            if only and media_id != only:
                 continue
             formats = []
-            if kind == 'RedditVideo':
-                add_video(media_id, unescapeHTML(media.get('hlsUrl') or '') or None, unescapeHTML(media.get('dashUrl') or '') or None)
-                continue
-            if kind == 'AnimatedImage':
+            if kind == 'linked':
+                formats = video_formats(media_id, f'https://v.redd.it/{media_id}/HLSPlaylist.m3u8',
+                                        f'https://v.redd.it/{media_id}/DASHPlaylist.mpd')
+            elif kind == 'RedditVideo':
+                formats = video_formats(media_id, unescapeHTML(media.get('hlsUrl') or '') or None,
+                                        unescapeHTML(media.get('dashUrl') or '') or None)
+            else:
                 size = media.get('s') or {}
                 width, height = int_or_none(size.get('x')), int_or_none(size.get('y'))
                 if mp4 := url_or_none(unescapeHTML(size.get('mp4') or '')):
@@ -120,14 +124,15 @@ class RedditCommentIE(_RedditBase):
                     formats.append({'format_id': 'gif', 'url': gif, 'ext': 'gif', 'vcodec': 'gif', 'acodec': 'none',
                                     'width': width, 'height': height, 'quality': 0})
             if formats:
-                entries.append({**info, 'id': media_id.replace('|', '-'), 'display_id': comment_id, 'formats': formats,
-                                '_media': media_id})
+                entry = {**info, 'id': media_id.replace('|', '-'), 'display_id': comment_id, 'formats': formats}
+                if len(found) > 1:
+                    # Each gets its own name, so they don't look alike in the list or save over each other.
+                    entry['title'] = f"{info['title']} ({n} of {len(found)})"
+                    entry['webpage_url'] = info['webpage_url'] + '?' + urllib.parse.urlencode({'ch_media': media_id})
+                entries.append(entry)
 
         if len(entries) == 1:
-            entries[0].pop('_media')
             return entries[0]
         if entries:
-            for e in entries:
-                e['webpage_url'] = info['webpage_url'] + '?' + urllib.parse.urlencode({'ch_media': e.pop('_media')})
             return self.playlist_result(entries, comment_id, **info)
         raise ExtractorError('There is no video or GIF in that comment', expected=True)

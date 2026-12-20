@@ -161,7 +161,7 @@ public class SettingsDialog : Dialog
         {
             _tabs.SelectedIndex = TabEngineAbout;
             if (_addDeno.IsVisible && _addDeno.IsEnabled) await Install(denoOnly: true);
-            else if (_install.IsEnabled) await Install();
+            else if (_install.IsEnabled && !Platform.UpdatedBySystem) await Install();
         };
         _denoHintRow.Margin = new Thickness(C + 28, -2, 0, 8);
         _denoHintRow.Children.AddRange(new Control[] { Ui.Text("Needs the free Deno helper (~40 MB).", "sub", "small"), denoBtn });
@@ -191,9 +191,13 @@ public class SettingsDialog : Dialog
         _engineBar.Margin = new Thickness(0, 10, 0, 0);
         engineAbout.Children.Add(_engineBar);
         _autoEngine.IsChecked = s.UpdateEngineAutomatically;
-        // The Flatpak comes with the engine and converter, so there's nothing to install; the engine still updates itself.
+        // The Flatpak and snap come with the engine and converter, so there's nothing to install (reinstalling
+        // would swap the snap's engine, which can read Chrome's sign-in, for the plain download); the engine
+        // still updates itself. The snap installs Deno like other systems.
         engineAbout.Children.Add(Platform.IsFlatpak
             ? new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 12, 0, 10), Children = { _update } }
+            : Platform.IsSnap
+            ? new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 12, 0, 10), Children = { _addDeno, _update } }
             : new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 12, 0, 10), Children = { _install, _addDeno, _update } });
         _autoEngine.Margin = new Thickness(0, 0, 0, 14);
         ToolTip.SetTip(_autoEngine, "Video sites change often, and an old engine stops working on them.\nChecks when ClipHarbor starts and once a day, while nothing is downloading.");
