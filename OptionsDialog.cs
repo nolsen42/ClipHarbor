@@ -13,6 +13,11 @@ public class OptionsDialog : Dialog
 {
     readonly LinkInfo? _info;
     public DownloadOptions Result;
+    /// <summary>What to start the next download with: <see cref="Result"/>, but a quality or size limit this video
+    /// doesn't offer leaves the usual one alone. One small video shouldn't make every later one small too.</summary>
+    public DownloadOptions Usual;
+    readonly DownloadOptions _start;
+    int _shownQuality = -1;
     public List<PlaylistEntry> ChosenEntries = new();
     /// <summary>The file name typed for a single link, without its ending; empty means the usual name.</summary>
     public string FileName = "";
@@ -70,6 +75,7 @@ public class OptionsDialog : Dialog
     {
         _info = info;
         Result = start.Clone();
+        Usual = _start = start.Clone();
         bool playlist = info?.IsPlaylist == true;
         var root = new StackPanel { Margin = new Thickness(22, 18, 22, 20), Spacing = 14, Width = W };
 
@@ -545,7 +551,7 @@ public class OptionsDialog : Dialog
         int want = Result.MaxHeight;
         int sel = _qualityValues.IndexOf(want);
         if (sel < 0 && want > 0) sel = _qualityValues.FindIndex(v => v > 0 && v <= want);
-        _quality.SelectedIndex = sel >= 0 ? sel : 0;
+        _quality.SelectedIndex = _shownQuality = sel >= 0 ? sel : 0;
     }
 
     async void Accept()
@@ -611,6 +617,9 @@ public class OptionsDialog : Dialog
             ChosenEntries = _info.Entries.Where(e => e.Selected).ToList();
             if (ChosenEntries.Count == 0) { await Info(this, Title ?? "", "Pick at least one video from the playlist."); return; }
         }
+        Usual = o.Clone();
+        if (o.Kind != MediaKind.Video || _quality.SelectedIndex == _shownQuality) Usual.MaxHeight = _start.MaxHeight;
+        if (_info?.IsDirectFile == true || !Engine.HasFfmpeg) Usual.TargetSizeMB = _start.TargetSizeMB;
         Close(true);
     }
 }

@@ -681,7 +681,7 @@ public class MainWindow : Window
             // several links: one choice for all
             var d = new OptionsDialog(null, _state.Settings.LastOptions, $"Download {urls.Count} links");
             if (await d.ShowDialog<bool?>(this) != true) return;
-            _state.Settings.LastOptions = d.Result.Clone();
+            _state.Settings.LastOptions = d.Usual.Clone();
             preset = d.Result.Clone();
         }
         await AddBatch(urls, preset);
@@ -839,7 +839,7 @@ public class MainWindow : Window
                 entries = d.ChosenEntries;
                 fileName = d.FileName;
                 clipStart = d.ClipStart; clipEnd = d.ClipEnd;
-                _state.Settings.LastOptions = opts.Clone();
+                _state.Settings.LastOptions = d.Usual.Clone();
             }
             Queue(info, opts, entries, fileName: fileName, clipStart: clipStart, clipEnd: clipEnd);
             return null;
