@@ -1139,7 +1139,9 @@ public static class Engine
 
         if (o.Subtitles && o.Kind == MediaKind.Video)
         {
-            a.AddRange(new[] { "--write-subs", "--write-auto-subs", "--sub-langs", o.SubtitleLanguages.Count > 0 ? string.Join(",", o.SubtitleLanguages) : "en.*" });
+            a.Add("--write-subs");
+            if (!o.SkipAutoSubtitles) a.Add("--write-auto-subs");
+            a.Add("--sub-langs"); a.Add(SubtitleLangsArg(o));
             if (ff)
             {
                 // WebM can only hold WebVTT subtitles; SRT would stay beside the video instead.
@@ -1507,11 +1509,22 @@ public static class Engine
         return true;
     }
 
+    /// <summary>The languages for yt-dlp's --sub-langs. Without automatic subtitles there's often no plain "en" track,
+    /// only the "en-GB" its maker picked, so a typed "en" then takes the regional ones too.</summary>
+    static string SubtitleLangsArg(DownloadOptions o)
+    {
+        if (o.SubtitleLanguages.Count == 0) return "en.*";
+        if (!o.SkipAutoSubtitles || o.ExactSubtitleLanguages) return string.Join(",", o.SubtitleLanguages);
+        return string.Join(",", o.SubtitleLanguages.Select(l =>
+            Regex.IsMatch(l, "^[A-Za-z]{2,3}$") && !l.Equals("all", StringComparison.OrdinalIgnoreCase) ? l + "(-.*)?" : l));
+    }
+
     static string StageOptionsSignature(DownloadItem it)
     {
         var o = it.Options;
         var langs = string.Join(",", o.SubtitleLanguages.Select(l => l.Trim().ToLowerInvariant()));
-        return $"{o.Kind}|{o.Format}|{o.MaxHeight}|{o.TargetSizeMB}|{o.Subtitles}|{o.EmbedSubtitles}|{langs}|{o.Folder}|{o.PlaylistSubfolder}|{o.AnimationWidth}|{o.KeepVideo}|{it.FileName}|{it.ClipStart}|{it.ClipEnd}";
+        return $"{o.Kind}|{o.Format}|{o.MaxHeight}|{o.TargetSizeMB}|{o.Subtitles}|{o.EmbedSubtitles}|{langs}|{o.Folder}|{o.PlaylistSubfolder}|{o.AnimationWidth}|{o.KeepVideo}|{it.FileName}|{it.ClipStart}|{it.ClipEnd}"
+            + (o.SkipAutoSubtitles ? "|noauto" : ""); // only when on, so downloads paused in an older version still match
     }
 
     static bool IsSubtitleExt(string ext) => ext is ".srt" or ".vtt" or ".ass" or ".lrc";

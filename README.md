@@ -16,7 +16,7 @@ ClipHarbor is free and stays free. If it's useful to you, you can [support it on
 - **SponsorBlock**: in Settings, choose to cut out or mark as chapters the sponsor segments, self-promotion and "like and subscribe" reminders in YouTube videos, using the community-made [SponsorBlock](https://sponsor.ajay.app) list.
 - **Send from your browser**: right-click a video, a link or an X post and choose **Download with ClipHarbor** or **Make a GIF with ClipHarbor** (see [below](#send-from-your-browser)).
 - **Whole playlists and channels**: pick which videos you want, optionally saved into a folder named after the playlist.
-- **Subtitles**: choose languages, saved as files or embedded in the video.
+- **Subtitles**: choose languages and skip auto-generated ones; saved as files or embedded in the video.
 - **Smart Mode**: save your choices once and every link afterwards downloads in one click.
 - **Subscriptions**: follow a channel or playlist and new videos download automatically. ClipHarbor keeps running in the system tray (menu bar on a Mac) after you close the window, so checks keep happening, and it can start hidden when you sign in to your computer.
 - **Download list**: progress, speed and time left. Pause, resume, retry, open the file or show it in its folder. You can search and filter the list.

@@ -33,6 +33,9 @@ public class OptionsDialog : Dialog
     readonly TextBlock _qualityLabel = new() { Text = "Quality", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(20, 0, 12, 0) };
     readonly CheckBox _subs = new() { Content = "Download subtitles" };
     readonly CheckBox _embed = new() { Content = "Put them inside the video", IsChecked = true };
+    readonly CheckBox _skipAuto = new() { Content = "Skip auto-generated" };
+    readonly HashSet<CheckBox> _autoLangBoxes = new();
+    readonly TextBlock _onlyAuto = new() { Text = "This video only has auto-generated subtitles", Classes = { "sub" }, Margin = new Thickness(0, 6), IsVisible = false };
     readonly WrapPanel _subLangs = new();
     readonly List<CheckBox> _langBoxes = new();
     readonly TextBox _subText = new() { Width = 270, Watermark = "Languages, e.g. en, es, fr" };
@@ -157,7 +160,9 @@ public class OptionsDialog : Dialog
         }
 
         root.Children.Add(_subsArea);
-        var subsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { _subs, _embed } };
+        // Wraps, since three choices can be too wide for one line in some languages.
+        var subsRow = new WrapPanel { ItemSpacing = 24, LineSpacing = 4, Children = { _subs, _embed, _skipAuto } };
+        _skipAuto.IsChecked = Result.SkipAutoSubtitles;
         _subsArea.Children.Add(subsRow);
         _useLangList = info != null && !playlist && !info.IsDirectFile && (info.SubtitleLangs.Count + info.AutoSubtitleLangs.Count) > 0;
         // A single video with no subtitles listed (or a direct file): don't offer them at all.
@@ -165,15 +170,15 @@ public class OptionsDialog : Dialog
         if (_useLangList)
         {
             var chosen = new HashSet<string>(
-                SelectSubtitleLangs(Result.SubtitleLanguages, info!.SubtitleLangs, info.AutoSubtitleLangs),
+                SelectSubtitleLangs(Result.SubtitleLanguages, info!.SubtitleLangs, Result.SkipAutoSubtitles ? new List<string>() : info.AutoSubtitleLangs),
                 StringComparer.OrdinalIgnoreCase);
             foreach (var l in info.SubtitleLangs) AddLang(l, l, chosen.Contains(l));
             foreach (var l in info.AutoSubtitleLangs.Where(l => !info.SubtitleLangs.Contains(l, StringComparer.OrdinalIgnoreCase)))
-                AddLang(l + " (auto)", l, chosen.Contains(l));
+                _autoLangBoxes.Add(AddLang(l + " (auto)", l, chosen.Contains(l)));
             _subPicker = new Border
             {
                 Classes = { "panel" }, CornerRadius = new CornerRadius(6), Margin = new Thickness(20, -6, 0, 0), Padding = new Thickness(10, 4), MaxHeight = 96,
-                Child = new ScrollViewer { Content = _subLangs },
+                Child = new ScrollViewer { Content = new StackPanel { Children = { _subLangs, _onlyAuto } } },
             };
             _subsArea.Children.Add(_subPicker);
         }
@@ -247,6 +252,7 @@ public class OptionsDialog : Dialog
         _audio.IsCheckedChanged += (_, _) => KindChanged();
         _anim.IsCheckedChanged += (_, _) => KindChanged();
         _subs.IsCheckedChanged += (_, _) => SubsChanged();
+        _skipAuto.IsCheckedChanged += (_, _) => SkipAutoChanged();
         // (Not FillQuality: the qualities don't depend on the format, and refilling would undo a quality just picked.)
         _format.SelectionChanged += (_, _) => ShowExt();
         _size.SelectionChanged += (_, _) => UpdateSizeNote();
@@ -257,6 +263,7 @@ public class OptionsDialog : Dialog
         _embed.IsChecked = Result.EmbedSubtitles;
         KindChanged();
         SubsChanged();
+        SkipAutoChanged();
         UpdatePlaylistCounts();
         UpdateClipPreview();
         UpdateSizeNote();
@@ -321,11 +328,27 @@ public class OptionsDialog : Dialog
         return picked;
     }
 
-    void AddLang(string text, string code, bool on)
+    CheckBox AddLang(string text, string code, bool on)
     {
         var cb = new CheckBox { Content = text, Tag = code, IsChecked = on, Margin = new Thickness(0, 0, 14, 0), MinWidth = 90 };
         _langBoxes.Add(cb);
         _subLangs.Children.Add(cb);
+        return cb;
+    }
+
+    /// <summary>Hides this video's automatic languages when they're skipped, keeping something that's shown ticked.</summary>
+    void SkipAutoChanged()
+    {
+        if (!_useLangList) return;
+        bool skip = _skipAuto.IsChecked == true;
+        foreach (var c in _autoLangBoxes) c.IsVisible = !skip;
+        var shown = _langBoxes.Where(c => c.IsVisible).ToList();
+        if (!shown.Any(c => c.IsChecked == true))
+        {
+            var pick = SelectSubtitleLangs(Result.SubtitleLanguages, _info!.SubtitleLangs, skip ? new List<string>() : _info.AutoSubtitleLangs);
+            foreach (var c in shown) c.IsChecked = pick.Contains((string)c.Tag!, StringComparer.OrdinalIgnoreCase);
+        }
+        _onlyAuto.IsVisible = shown.Count == 0;
     }
 
     void SetAll(bool on)
@@ -482,6 +505,8 @@ public class OptionsDialog : Dialog
         bool on = _subs.IsChecked == true && _subs.IsEnabled;
         _embed.IsEnabled = on && Engine.HasFfmpeg;
         _embed.IsVisible = on;
+        // Nothing to skip when a video's own list has no automatic ones.
+        _skipAuto.IsVisible = on && (!_useLangList || _autoLangBoxes.Count > 0);
         if (_subPicker != null) _subPicker.IsVisible = on;
         _subLangs.IsEnabled = on;
         _subText.IsEnabled = on;
@@ -556,12 +581,14 @@ public class OptionsDialog : Dialog
         {
             o.Subtitles = _subs.IsChecked == true;
             o.EmbedSubtitles = _embed.IsChecked == true;
+            o.SkipAutoSubtitles = _skipAuto.IsChecked == true;
             if (!_useLangList || o.Subtitles)
             {
                 var langs = _useLangList
-                    ? _langBoxes.Where(c => c.IsChecked == true).Select(c => (string)c.Tag!).ToList()
+                    ? _langBoxes.Where(c => c.IsVisible && c.IsChecked == true).Select(c => (string)c.Tag!).ToList()
                     : (_subText.Text ?? "").Split(new[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries).ToList();
                 if (langs.Count > 0) o.SubtitleLanguages = langs;
+                o.ExactSubtitleLanguages = _useLangList && langs.Count > 0;
             }
         }
         var folder = (_folder.Text ?? "").Trim();

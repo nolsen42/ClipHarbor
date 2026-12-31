@@ -892,7 +892,7 @@ public class MainWindow : Window
         {
             var itemOpts = opts.Clone();
             // Don't carry a saved Subtitles default onto a single video that listed no captions (or a direct file).
-            if (info.IsDirectFile || info.SubtitleLangs.Count + info.AutoSubtitleLangs.Count == 0)
+            if (info.IsDirectFile || info.SubtitleLangs.Count + (itemOpts.SkipAutoSubtitles ? 0 : info.AutoSubtitleLangs.Count) == 0)
                 itemOpts.Subtitles = false;
             bool audioFallback = itemOpts.Kind != MediaKind.Animation && info.AudioFallback != AudioFallbackKind.None;
             _state.Items.Add(new DownloadItem

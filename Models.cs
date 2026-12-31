@@ -18,6 +18,11 @@ public class DownloadOptions
     public bool Subtitles { get; set; }
     public bool EmbedSubtitles { get; set; } = true;
     public List<string> SubtitleLanguages { get; set; } = new() { "en" };
+    /// <summary>Only take subtitles someone made for the video, not the site's automatic ones.</summary>
+    public bool SkipAutoSubtitles { get; set; }
+    /// <summary>The languages were ticked in one video's own list, so they're its exact track names. Typed ones
+    /// ("en") also stand for regional tracks ("en-GB") when automatic subtitles are skipped.</summary>
+    public bool ExactSubtitleLanguages { get; set; }
     public string Folder { get; set; } = "";
     public bool PlaylistSubfolder { get; set; } = true;
     /// <summary>GIF/WebP: largest width in pixels, 0 = keep the video's size.</summary>
