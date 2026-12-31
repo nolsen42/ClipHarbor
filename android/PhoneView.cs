@@ -400,12 +400,11 @@ public class PhoneView : Grid
         var quality = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         var heights = new List<int> { 0 };
         var labels = new List<string> { "Best available" };
-        foreach (var h in (info.Heights.Count > 0 ? info.Heights : new List<int> { 2160, 1440, 1080, 720, 480, 360 })
-                     .Select(h => h >= 2160 ? 2160 : h >= 1440 ? 1440 : h >= 1080 ? 1080 : h >= 720 ? 720 : h >= 480 ? 480 : h >= 360 ? 360 : 240).Distinct().OrderByDescending(h => h))
+        foreach (var h in info.Heights.Count > 0 ? info.Heights.Where(h => h >= 240) : new List<int> { 2160, 1440, 1080, 720, 480, 360 })
         {
             heights.Add(h);
             var size = info.SizeByHeight.Where(kv => kv.Key <= h).OrderByDescending(kv => kv.Key).Select(kv => kv.Value).FirstOrDefault();
-            labels.Add(DownloadOptions.QualityLabel(h) + (size > 0 ? "   ~" + Fmt.Bytes(size + info.AudioSize) : ""));
+            labels.Add(DownloadOptions.QualityLabel(info.NameOf(h)) + (size > 0 ? "   ~" + Fmt.Bytes(size + info.AudioSize) : ""));
         }
         quality.ItemsSource = labels;
         var sel = heights.IndexOf(o.MaxHeight);

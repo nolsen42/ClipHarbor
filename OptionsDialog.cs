@@ -526,7 +526,7 @@ public class OptionsDialog : Dialog
         }
         if (_video.IsChecked != true) return;
         var heights = _info?.Heights.Count > 0
-            ? _info.Heights.Where(h => h >= 144).Select(h => h >= 4320 ? 4320 : h >= 2160 ? 2160 : h >= 1440 ? 1440 : h >= 1080 ? 1080 : h >= 720 ? 720 : h >= 480 ? 480 : h >= 360 ? 360 : h >= 240 ? 240 : 144).Distinct().ToList()
+            ? _info.Heights
             : new List<int> { 4320, 2160, 1440, 1080, 720, 480, 360 };
         items.Add("Best available"); _qualityValues.Add(0);
         foreach (var h in heights)
@@ -537,7 +537,8 @@ public class OptionsDialog : Dialog
                 var best = _info.SizeByHeight.Where(kv => kv.Key <= h).OrderByDescending(kv => kv.Key).Select(kv => kv.Value).FirstOrDefault();
                 if (best > 0) size = "   ~" + Fmt.Bytes(best + _info.AudioSize);
             }
-            items.Add(DownloadOptions.QualityLabel(h) + (h >= 720 && h < 1440 ? " HD" : "") + size);
+            int name = _info?.NameOf(h) ?? h;
+            items.Add(DownloadOptions.QualityLabel(name) + (name >= 720 && name < 1440 ? " HD" : "") + size);
             _qualityValues.Add(h);
         }
         _quality.ItemsSource = items;

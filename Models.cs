@@ -55,17 +55,63 @@ public class DownloadOptions
     /// <summary>A size limit as shown in texts and file names: "20 MB", "1 GB".</summary>
     public static string SizeText(int mb) => mb >= 1000 && mb % 1000 == 0 ? $"{mb / 1000} GB" : $"{mb} MB";
 
-    static readonly int[] StandardHeights = { 144, 240, 360, 480, 720, 1080, 1440, 2160, 4320 };
+    internal static readonly int[] StandardHeights = { 144, 240, 360, 480, 720, 1080, 1440, 2160, 4320 };
 
-    /// <summary>The "p" people know a picture size by. That's the smaller side (720x1280 is 720p), except for a
-    /// widescreen film without its black bars, which goes by its width: 1920x800 is 1080p.</summary>
-    public static int NamedHeight(int width, int height)
+    /// <summary>Wider than 16:9 (a film without black bars, an ultrawide game) or taller than 9:16.</summary>
+    static bool IsLong(int width, int height) => width > 0 && height > 0 && Math.Round(width / (double)height, 2) is > 1.8 or < 0.55;
+
+    /// <summary>The long side of a 16:9 picture of a quality: 1920 for 1080p.</summary>
+    static double LongSide(int quality) => quality * 16 / 9.0;
+
+    /// <summary>The smaller side, which is what "p" counts (720x1280 is 720p). Some sites only tell the height.</summary>
+    static int Side(int width, int height) => width > 0 ? Math.Min(width, height) : height;
+
+    /// <summary>The "p" people know a picture size by. That's the smaller side (720x1280 is 720p), except for a very
+    /// wide or tall picture, which goes by its long side: a film of 1920x804 is 1080p. YouTube fits every video into
+    /// the 16:9 sizes, so there 2560x1080 is 1440p; elsewhere (Twitch, X) that's 1080p.</summary>
+    public static int NamedHeight(int width, int height, bool youTube = false)
     {
         // Sizes a few pixels off (1920x1088, 640x358) count as the standard one.
-        static int Standard(double h) => StandardHeights.FirstOrDefault(s => Math.Abs(h - s) <= s * 0.02);
-        int side = Math.Min(width, height);
-        if (Standard(side) is > 0 and var exact) return exact;
-        return width > height && Standard(width * 9 / 16.0) is > 0 and var film && film > side ? film : side;
+        static bool Near(double a, double b) => Math.Abs(a - b) <= b * 0.02;
+        int side = Side(width, height), length = Math.Max(width, height);
+        if (IsLong(width, height) && (youTube || !StandardHeights.Contains(side)))
+        {
+            if (StandardHeights.FirstOrDefault(q => Near(length, LongSide(q))) is > 0 and var film) return film;
+            if (youTube && StandardHeights.FirstOrDefault(q => side <= q * 1.02 && length <= LongSide(q) * 1.02) is > 0 and var box) return box;
+        }
+        return StandardHeights.FirstOrDefault(q => Near(side, q)) is > 0 and var exact ? exact : side;
+    }
+
+    /// <summary>yt-dlp filters for "at most this quality", the ones to try first at the front. <see cref="PickSize"/>
+    /// follows the same steps, so the quality menu offers what is really downloaded.</summary>
+    public static List<string> QualityFilters(int quality, bool youTube)
+    {
+        if (quality <= 0) return new() { "" };
+        var list = new List<string>();
+        // Exactly that quality by its smaller side. Not on YouTube, where 2560x1080 is the 1440p version.
+        if (!youTube) list.AddRange(new[] { $"[aspect_ratio<1][width={quality}]", $"[aspect_ratio>=?1][height={quality}]" });
+        // A very wide or tall one goes by its long side: "at most 1080 high" would take a film's 1440p version (2560x1072).
+        int from = (int)Math.Ceiling(LongSide(quality) * 0.98), to = (int)(LongSide(quality) * 1.02);
+        list.AddRange(new[] { $"[aspect_ratio>1.8][width>={from}][width<={to}]", $"[aspect_ratio<0.55][height>={from}][height<={to}]" });
+        // Otherwise the smaller side is the limit: the width of a vertical video, the height of a wide one. Limiting a
+        // vertical one by height would make "720p" a 404x720 video. Formats without a known shape count as wide.
+        list.AddRange(new[] { $"[aspect_ratio<1][width<={quality}]", $"[aspect_ratio>=?1][height<={quality}]" });
+        return list;
+    }
+
+    /// <summary>Which of a video's picture sizes choosing a quality downloads (see <see cref="QualityFilters"/>).</summary>
+    public static (int width, int height)? PickSize(IEnumerable<(int width, int height)> sizes, int quality, bool youTube)
+    {
+        var best = sizes.OrderByDescending(s => Side(s.width, s.height)).ThenByDescending(s => s.width).ToList();
+        int from = (int)Math.Ceiling(LongSide(quality) * 0.98), to = (int)(LongSide(quality) * 1.02);
+        foreach (var fits in new Func<(int width, int height), bool>[]
+        {
+            s => !youTube && Side(s.width, s.height) == quality,
+            s => IsLong(s.width, s.height) && Math.Max(s.width, s.height) >= from && Math.Max(s.width, s.height) <= to,
+            s => Side(s.width, s.height) <= quality,
+        })
+            if (best.FindIndex(s => fits(s)) is >= 0 and var i) return best[i];
+        return null;
     }
 
     public static string QualityLabel(int h) => h switch
@@ -143,7 +189,7 @@ public class DownloadItem
     /// it really has ("MP4 · 720p" instead of "MP4 · Best").</summary>
     public string Describe() =>
         Status == ItemStatus.Done && Options.Kind == MediaKind.Video && VideoWidth > 0 && VideoHeight > 0
-            ? $"{Options.Format.ToUpperInvariant()} · {DownloadOptions.QualityLabel(DownloadOptions.NamedHeight(VideoWidth, VideoHeight))}"
+            ? $"{Options.Format.ToUpperInvariant()} · {DownloadOptions.QualityLabel(DownloadOptions.NamedHeight(VideoWidth, VideoHeight, Engine.IsYouTubeUrl(Url)))}"
             : Options.Describe();
 
     [JsonIgnore] public double Progress { get; set; }

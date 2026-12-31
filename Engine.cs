@@ -25,8 +25,28 @@ public class LinkInfo
     /// <summary>Set when YouTube Premium audio couldn't use browser sign-in and fell back to public formats.</summary>
     public AudioFallbackKind AudioFallback;
     public long DirectSize;
+    /// <summary>The qualities to offer, best first: what to ask for (1080), each getting a different picture size.</summary>
     public List<int> Heights = new();
     public Dictionary<int, long> SizeByHeight = new();
+    readonly Dictionary<int, int> _names = new();
+
+    /// <summary>What to call an offered quality: usually itself, but 540 when asking for 720 gets 960x540.</summary>
+    public int NameOf(int quality) => _names.GetValueOrDefault(quality, quality);
+
+    /// <summary>Works out which qualities to offer from the picture sizes the site has (and their size in bytes, if known).</summary>
+    public void OfferQualities(Dictionary<(int width, int height), long> sizes, bool youTube)
+    {
+        var offered = new HashSet<(int, int)>();
+        foreach (var q in DownloadOptions.StandardHeights) // smallest first: the lowest choice that gets a size stands for it
+        {
+            if (DownloadOptions.PickSize(sizes.Keys, q, youTube) is not { } pick || !offered.Add(pick)) continue;
+            int name = DownloadOptions.NamedHeight(pick.width, pick.height, youTube);
+            if (name < 144) continue;
+            Heights.Insert(0, q);
+            _names[q] = name;
+            if (sizes[pick] > 0) SizeByHeight[q] = sizes[pick];
+        }
+    }
     public long AudioSize;
     /// <summary>Highest reported audio bitrate (kbps) per codec (e.g. "AAC" -> 256, "Opus" -> 135).</summary>
     public readonly Dictionary<string, double> AudioBitrateByCodec = new(StringComparer.Ordinal);
@@ -513,7 +533,7 @@ public static class Engine
 
     static bool BrowserChosen => !string.IsNullOrWhiteSpace(Settings.CookiesBrowser);
 
-    static bool IsYouTubeUrl(string url) =>
+    internal static bool IsYouTubeUrl(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri)
         && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
         && (uri.Host is "youtube.com" or "youtu.be" or "youtube-nocookie.com"
@@ -936,6 +956,7 @@ public static class Engine
 
         // single video: gather heights, sizes and subtitles
         long bestAudio = 0;
+        var sizes = new Dictionary<(int width, int height), long>();
         if (r.TryGetProperty("formats", out var fmts) && fmts.ValueKind == JsonValueKind.Array)
         {
             foreach (var f in fmts.EnumerateArray())
@@ -965,20 +986,16 @@ public static class Engine
                     }
                 }
                 long size = (long)Math.Max(Num(f, "filesize"), Num(f, "filesize_approx"));
-                // "720p" means the smaller side, as in yt-dlp's own "res": a vertical video (a Short, a phone clip)
-                // that's 720x1280 is 720p, not 1280p.
                 int h = (int)Num(f, "height"), w = (int)Num(f, "width");
-                if (w > 0 && w < h) h = w;
                 if (h > 0 && vcodec != "none" && vcodec != "images")
                 {
-                    if (!info.Heights.Contains(h)) info.Heights.Add(h);
-                    if (size > 0 && (!info.SizeByHeight.TryGetValue(h, out var cur) || size > cur)) info.SizeByHeight[h] = size;
+                    sizes[(w, h)] = Math.Max(size, sizes.GetValueOrDefault((w, h)));
                 }
                 else if (vcodec == "none" && acodec != "none" && size > bestAudio) bestAudio = size;
             }
         }
         info.AudioSize = bestAudio;
-        info.Heights.Sort((a, b) => b.CompareTo(a));
+        info.OfferQualities(sizes, IsYouTubeUrl(info.Url));
         info.SubtitleLangs = Keys(r, "subtitles");
         info.AutoSubtitleLangs = Keys(r, "automatic_captions").Where(k => !k.Contains('-') || k.Length <= 5).Take(40).ToList();
         if (string.IsNullOrEmpty(info.Title)) info.Title = url;
@@ -1110,10 +1127,8 @@ public static class Engine
         else
         {
             int maxH = o.TargetSizeMB > 0 && ff ? ShrinkDownloadHeight(o.TargetSizeMB, it.DurationSeconds, o.MaxHeight) : o.MaxHeight;
-            // The quality limits the smaller side (as yt-dlp's "res" does): the width of a vertical video, the height
-            // of a wide one. Limiting a vertical one by height would make "720p" a 404x720 video. Formats without a
-            // known shape count as wide.
-            string tall = maxH > 0 ? $"[aspect_ratio<1][width<={maxH}]" : "", wide = maxH > 0 ? $"[aspect_ratio>=?1][height<={maxH}]" : "";
+            var filters = DownloadOptions.QualityFilters(maxH, IsYouTubeUrl(it.Url));
+            string Each(string before, string after = "") => string.Concat(filters.Select(f => before + f + after + "/"));
             if (ff)
             {
                 var sort = maxH > 0 ? $"res:{maxH}" : "res";
@@ -1121,7 +1136,7 @@ public static class Engine
                 else if (o.Format == "webm") sort += ",vcodec:vp9,acodec:opus,ext:webm:webm";
                 // Joining copies the streams as they are, and WebM can't hold H.264/AAC: those are joined into MKV
                 // first, then converted below.
-                var spec = maxH > 0 ? $"bv*{tall}+ba/bv*{wide}+ba/b{tall}/b{wide}/bv*+ba/b" : "bv*+ba/b";
+                var spec = maxH > 0 ? Each("bv*", "+ba") + Each("b") + "bv*+ba/b" : "bv*+ba/b";
                 a.AddRange(new[] { "-f", spec, "-S", sort, "--merge-output-format", o.Format == "webm" ? "webm/mkv" : o.Format });
                 // --merge-output-format only applies when two streams are joined; a site's single ready-made
                 // file keeps its own type. MP4 and MKV can take it as it is (MKV holds anything); WebM only
@@ -1132,8 +1147,8 @@ public static class Engine
             }
             else
             {
-                a.AddRange(new[] { "-f", o.Format is "mp4" or "webm" && maxH > 0 ? $"b{tall}[ext={o.Format}]/b{wide}[ext={o.Format}]/b{tall}/b{wide}/b"
-                    : o.Format is "mp4" or "webm" ? $"b[ext={o.Format}]/b" : maxH > 0 ? $"b{tall}/b{wide}/b" : "b" });
+                a.AddRange(new[] { "-f", o.Format is "mp4" or "webm" && maxH > 0 ? Each("b", $"[ext={o.Format}]") + Each("b") + "b"
+                    : o.Format is "mp4" or "webm" ? $"b[ext={o.Format}]/b" : maxH > 0 ? Each("b") + "b" : "b" });
             }
         }
 
@@ -1818,14 +1833,14 @@ public static class Engine
                 : info.SizeByHeight.OrderByDescending(kv => kv.Key).FirstOrDefault();
             if (match.Value > 0)
             {
-                actualHeight = match.Key;
+                actualHeight = info.NameOf(match.Key);
                 double ratio = info.Duration > 0 ? Math.Clamp(dur / info.Duration, 0, 1) : 1;
                 estBytes = (long)((match.Value + info.AudioSize) * ratio);
             }
         }
         else if (pickedHeight == 0 && info is { Heights.Count: > 0 })
         {
-            actualHeight = info.Heights.Max();
+            actualHeight = info.NameOf(info.Heights.Max());
         }
 
         int capH = ShrinkDownloadHeight(targetSizeMb, dur, pickedHeight);
