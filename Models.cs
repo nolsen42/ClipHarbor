@@ -43,14 +43,17 @@ public class DownloadOptions
     {
         if (Kind == MediaKind.Audio) return $"{Format.ToUpperInvariant()} audio";
         if (Kind == MediaKind.Animation) return $"{Format.ToUpperInvariant()} · {(AnimationWidth > 0 ? AnimationWidth + " px" : "full size")}";
-        if (TargetSizeMB > 0) return $"{Format.ToUpperInvariant()} · under {TargetSizeMB} MB";
+        if (TargetSizeMB > 0) return $"{Format.ToUpperInvariant()} · under {SizeText(TargetSizeMB)}";
         var q = MaxHeight <= 0 ? "Best" : QualityLabel(MaxHeight);
         return $"{Format.ToUpperInvariant()} · {q}";
     }
 
     /// <summary>The size limits offered: label and MB.</summary>
     public static readonly (string label, int mb)[] SizeLimits =
-        { ("No limit", 0),("20 MB · Discord", 20),("50 MB · Nitro Basic", 50), ("100 MB", 100), ("500 MB · Discord Nitro", 500) };
+        { ("No limit", 0),("20 MB · Discord", 20),("50 MB · Nitro Basic", 50), ("100 MB", 100), ("500 MB", 500), ("1 GB · Discord Nitro", 1000) };
+
+    /// <summary>A size limit as shown in texts and file names: "20 MB", "1 GB".</summary>
+    public static string SizeText(int mb) => mb >= 1000 && mb % 1000 == 0 ? $"{mb / 1000} GB" : $"{mb} MB";
 
     static readonly int[] StandardHeights = { 144, 240, 360, 480, 720, 1080, 1440, 2160, 4320 };
 

@@ -695,9 +695,9 @@ public class PhoneView : Grid
         long size = File.Exists(it.FilePath) ? new FileInfo(it.FilePath).Length : 0;
         var items = DownloadOptions.SizeLimits.Where(s => s.mb > 0 && size > (long)s.mb * 1_000_000)
             .Select(s => (s.label, (Geometry)Icons.Video, (Action)(() =>
-                AddConversion(it, new DownloadOptions { Kind = MediaKind.Video, Format = "mp4", TargetSizeMB = s.mb }, $"{it.Title} ({s.mb} MB)"))))
+                AddConversion(it, new DownloadOptions { Kind = MediaKind.Video, Format = "mp4", TargetSizeMB = s.mb }, $"{it.Title} ({DownloadOptions.SizeText(s.mb)})"))))
             .ToList();
-        if (items.Count == 0) { Banner($"This video is already under {DownloadOptions.SizeLimits[1].mb} MB, so it fits on Discord as it is.", false); return; }
+        if (items.Count == 0) { Banner($"This video is already under {DownloadOptions.SizeText(DownloadOptions.SizeLimits[1].mb)}, so it fits on Discord as it is.", false); return; }
         ShowMenu("Make smaller for Discord", items);
     }
 

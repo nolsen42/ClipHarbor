@@ -1721,9 +1721,6 @@ public static class Engine
         return videoKbps < 60 ? 0 : ShrinkHeightForBitrate(videoKbps);
     }
 
-    /// <summary>Caps the downloaded video height when a size limit leaves too little room for 4K/1080p, so
-    /// ClipHarbor doesn't pull a huge 4K stream only to crush it down to 480p/360p — while staying uncapped
-    /// whenever the budget (&gt;= 4 Mbps) can plausibly keep native or re-encoded 4K/1440p.</summary>
     /// <summary>Reads a finished video's picture size from its file, for the quality shown in the list. Never fails
     /// or holds up the download: without a size the list shows the quality that was asked for.</summary>
     public static async Task RecordVideoSizeAsync(DownloadItem it)
@@ -1780,6 +1777,9 @@ public static class Engine
     static string ShrinkScale(int maxSide) =>
         $"scale='if(gte(iw,ih),-2,trunc(min({maxSide},iw)/2)*2)':'if(gte(iw,ih),trunc(min({maxSide},ih)/2)*2,-2)'";
 
+    /// <summary>Caps the downloaded video height when a size limit leaves too little room for 4K/1080p, so
+    /// ClipHarbor doesn't pull a huge 4K stream only to crush it down to 480p/360p — while staying uncapped
+    /// whenever the budget (&gt;= 4 Mbps) can plausibly keep native or re-encoded 4K/1440p.</summary>
     public static int ShrinkDownloadHeight(int targetSizeMb, double durationSeconds, int chosenMaxHeight)
     {
         if (targetSizeMb <= 0) return chosenMaxHeight;
@@ -1802,12 +1802,12 @@ public static class Engine
         double dur = effectiveDuration > 0 ? effectiveDuration : (info is { IsPlaylist: false, Duration: > 0 } ? info.Duration : 0);
         if (dur <= 0)
             return targetSizeMb < 100
-                ? ($"Downloads at up to 1080p and fits files over {targetSizeMb} MB into MP4.", false)
-                : ($"Files over {targetSizeMb} MB are re-encoded to MP4; smaller files stay as downloaded.", false);
+                ? ($"Downloads at up to 1080p and fits files over {DownloadOptions.SizeText(targetSizeMb)} into MP4.", false)
+                : ($"Files over {DownloadOptions.SizeText(targetSizeMb)} are re-encoded to MP4; smaller files stay as downloaded.", false);
 
         int maxH = ShrinkOutputHeight(targetSizeMb, dur);
         if (maxH == 0)
-            return ($"Too long to fit in {targetSizeMb} MB — pick a bigger size or only part of it.", true);
+            return ($"Too long to fit in {DownloadOptions.SizeText(targetSizeMb)} — pick a bigger size or only part of it.", true);
 
         long estBytes = 0;
         int actualHeight = pickedHeight;
@@ -1833,10 +1833,10 @@ public static class Engine
         var outLabel = DownloadOptions.QualityLabel(outH);
         long limit = (long)targetSizeMb * 1_000_000;
         if (capH > 0 && actualHeight > capH)
-            return ($"Will download at up to {DownloadOptions.QualityLabel(capH)} to save data, then fit under {targetSizeMb} MB MP4 (up to {outLabel}).", false);
+            return ($"Will download at up to {DownloadOptions.QualityLabel(capH)} to save data, then fit under {DownloadOptions.SizeText(targetSizeMb)} MP4 (up to {outLabel}).", false);
         if (estBytes > limit)
-            return ($"Will re-encode to MP4 (up to {outLabel}) to fit under {targetSizeMb} MB.", false);
-        return ($"Files over {targetSizeMb} MB are re-encoded to MP4 (up to {outLabel}); smaller files stay as downloaded.", false);
+            return ($"Will re-encode to MP4 (up to {outLabel}) to fit under {DownloadOptions.SizeText(targetSizeMb)}.", false);
+        return ($"Files over {DownloadOptions.SizeText(targetSizeMb)} are re-encoded to MP4 (up to {outLabel}); smaller files stay as downloaded.", false);
     }
 
     /// <summary>Re-encodes a video (H.264 + AAC in MP4, two passes) so it fits in Options.TargetSizeMB.
@@ -1852,7 +1852,7 @@ public static class Engine
         if (size <= limit)
         {
             // Already small enough. From the menu, say so instead of making a copy.
-            if (fromMenu) throw new InvalidOperationException($"This video is already under {it.Options.TargetSizeMB} MB ({Fmt.Bytes(size)}).");
+            if (fromMenu) throw new InvalidOperationException($"This video is already under {DownloadOptions.SizeText(it.Options.TargetSizeMB)} ({Fmt.Bytes(size)}).");
             it.FilePath = source; it.TotalBytes = size;
             return;
         }
@@ -1865,14 +1865,14 @@ public static class Engine
         var name = ShortForCopy(Path.GetFileNameWithoutExtension(source));
         var pathCmp = Platform.IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         // A copy from the menu gets its own name; after a download it simply replaces the big file.
-        var baseName = keepSource ? $"{name} ({it.Options.TargetSizeMB} MB)" : name;
+        var baseName = keepSource ? $"{name} ({DownloadOptions.SizeText(it.Options.TargetSizeMB)})" : name;
         var target = Path.Combine(dir, baseName + ".mp4");
         for (int n = 2; File.Exists(target) && (keepSource || !string.Equals(Path.GetFullPath(target), Path.GetFullPath(source), pathCmp)); n++)
             target = Path.Combine(dir, $"{baseName} ({n}).mp4");
         var passLog = Path.Combine(Path.GetTempPath(), "clipharbor-" + it.Id);
 
         if (ComputeShrinkBitrates(limit, duration, hasAudio, 0.96).videoKbps < 60)
-            throw new InvalidOperationException($"This video is too long to look OK in {it.Options.TargetSizeMB} MB. Try downloading only part of it, or a bigger size.");
+            throw new InvalidOperationException($"This video is too long to look OK in {DownloadOptions.SizeText(it.Options.TargetSizeMB)}. Try downloading only part of it, or a bigger size.");
 
         var hw = Settings.HardwareEncoding ? await DetectHwEncoderAsync(ff, ct) : null;
         var tmp = ReserveTempFile(dir, ".clipharbor-shrink-", ".mp4");
@@ -1932,7 +1932,7 @@ public static class Engine
                 {
                     var (videoKbps, audioKbps) = ComputeShrinkBitrates(limit, duration, hasAudio, budget);
                     if (videoKbps < 60)
-                        throw new InvalidOperationException($"This video is too long to look OK in {it.Options.TargetSizeMB} MB. Try downloading only part of it, or a bigger size.");
+                        throw new InvalidOperationException($"This video is too long to look OK in {DownloadOptions.SizeText(it.Options.TargetSizeMB)}. Try downloading only part of it, or a bigger size.");
                     // Fewer pixels when there's little room per second keeps it sharp instead of blocky.
                     int maxH = ShrinkHeightForBitrate(videoKbps);
                     if (height > 0) maxH = Math.Min(maxH, height);
@@ -1952,7 +1952,7 @@ public static class Engine
                     await RunFfmpegAsync(ff, pass2, duration, 0.5, 0.5, it, ct);
 
                     if (new FileInfo(tmp).Length <= limit) break;
-                    if (attempt == 1) throw new InvalidOperationException($"Couldn't get this video under {it.Options.TargetSizeMB} MB. Try a bigger size or only part of it.");
+                    if (attempt == 1) throw new InvalidOperationException($"Couldn't get this video under {DownloadOptions.SizeText(it.Options.TargetSizeMB)}. Try a bigger size or only part of it.");
                     budget *= 0.85 * limit / new FileInfo(tmp).Length;
                 }
             }

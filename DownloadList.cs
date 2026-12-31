@@ -270,7 +270,7 @@ public class RowView : Border
             else if (it.Phase == "converting")
                 _status.Text = $"Making {it.Options.Format.ToUpperInvariant()}" + (it.Progress > 0 ? $"  ·  {it.Progress * 100:0}%" : "…");
             else if (it.Phase == "shrinking")
-                _status.Text = $"Fitting to {it.Options.TargetSizeMB} MB" + (it.Progress > 0 ? $"  ·  {it.Progress * 100:0}%" : "…");
+                _status.Text = $"Fitting to {DownloadOptions.SizeText(it.Options.TargetSizeMB)}" + (it.Progress > 0 ? $"  ·  {it.Progress * 100:0}%" : "…");
             else
             {
                 var parts = new List<string> { it.Progress > 0 ? $"{it.Progress * 100:0}%" : "Starting…" };

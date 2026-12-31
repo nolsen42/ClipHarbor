@@ -1456,7 +1456,7 @@ public class MainWindow : Window
         Changed();
     }
 
-    /// <summary>Adds a list entry that makes a smaller copy of a finished video, e.g. to fit Discord's 10 MB.</summary>
+    /// <summary>Adds a list entry that makes a smaller copy of a finished video, e.g. to fit Discord's 20 MB.</summary>
     async void MakeSmaller(DownloadItem src, int mb)
     {
         if (!Engine.HasFfmpeg)
