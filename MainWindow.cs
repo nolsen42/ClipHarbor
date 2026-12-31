@@ -1535,7 +1535,11 @@ public class MainWindow : Window
         _ = Task.Run(async () =>
         {
             string? error = null; bool canceled = false;
-            try { await Engine.RunDownloadAsync(it, cts.Token, async p => await Dispatcher.UIThread.InvokeAsync(() => _state.IsOwnedByOther(it, p))); }
+            try
+            {
+                await Engine.RunDownloadAsync(it, cts.Token, async p => await Dispatcher.UIThread.InvokeAsync(() => _state.IsOwnedByOther(it, p)));
+                await Engine.RecordVideoSizeAsync(it);
+            }
             catch (OperationCanceledException) { canceled = true; }
             catch (Exception ex) { if (cts.IsCancellationRequested) canceled = true; else error = ex.Message; }
             Dispatcher.UIThread.Post(() =>

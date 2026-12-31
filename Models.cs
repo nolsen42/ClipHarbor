@@ -52,6 +52,19 @@ public class DownloadOptions
     public static readonly (string label, int mb)[] SizeLimits =
         { ("No limit", 0),("20 MB · Discord", 20),("50 MB · Nitro Basic", 50), ("100 MB", 100), ("500 MB · Discord Nitro", 500) };
 
+    static readonly int[] StandardHeights = { 144, 240, 360, 480, 720, 1080, 1440, 2160, 4320 };
+
+    /// <summary>The "p" people know a picture size by. That's the smaller side (720x1280 is 720p), except for a
+    /// widescreen film without its black bars, which goes by its width: 1920x800 is 1080p.</summary>
+    public static int NamedHeight(int width, int height)
+    {
+        // Sizes a few pixels off (1920x1088, 640x358) count as the standard one.
+        static int Standard(double h) => StandardHeights.FirstOrDefault(s => Math.Abs(h - s) <= s * 0.02);
+        int side = Math.Min(width, height);
+        if (Standard(side) is > 0 and var exact) return exact;
+        return width > height && Standard(width * 9 / 16.0) is > 0 and var film && film > side ? film : side;
+    }
+
     public static string QualityLabel(int h) => h switch
     {
         >= 4320 => "8K",
@@ -75,6 +88,9 @@ public class DownloadItem
     public string Message { get; set; } = "";
     public string FilePath { get; set; } = "";
     public long TotalBytes { get; set; }
+    /// <summary>The finished video's picture size, read from the file (0 = not known: older entries, audio).</summary>
+    public int VideoWidth { get; set; }
+    public int VideoHeight { get; set; }
     public long DoneBytes { get; set; }
     public bool Direct { get; set; }
     /// <summary>HTTP validator (strong ETag or Last-Modified) for safely resuming direct downloads via If-Range.</summary>
@@ -119,6 +135,13 @@ public class DownloadItem
     public double ClipEnd { get; set; } = -1;
     [JsonIgnore] public bool IsClip => ClipStart >= 0 && ClipEnd > ClipStart;
     public DateTime Added { get; set; } = DateTime.Now;
+
+    /// <summary>What the list says about the format: what was asked for, and once a video is finished, the quality
+    /// it really has ("MP4 · 720p" instead of "MP4 · Best").</summary>
+    public string Describe() =>
+        Status == ItemStatus.Done && Options.Kind == MediaKind.Video && VideoWidth > 0 && VideoHeight > 0
+            ? $"{Options.Format.ToUpperInvariant()} · {DownloadOptions.QualityLabel(DownloadOptions.NamedHeight(VideoWidth, VideoHeight))}"
+            : Options.Describe();
 
     [JsonIgnore] public double Progress { get; set; }
     [JsonIgnore] public double Speed { get; set; }

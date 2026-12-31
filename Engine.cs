@@ -1724,6 +1724,32 @@ public static class Engine
     /// <summary>Caps the downloaded video height when a size limit leaves too little room for 4K/1080p, so
     /// ClipHarbor doesn't pull a huge 4K stream only to crush it down to 480p/360p — while staying uncapped
     /// whenever the budget (&gt;= 4 Mbps) can plausibly keep native or re-encoded 4K/1440p.</summary>
+    /// <summary>Reads a finished video's picture size from its file, for the quality shown in the list. Never fails
+    /// or holds up the download: without a size the list shows the quality that was asked for.</summary>
+    public static async Task RecordVideoSizeAsync(DownloadItem it)
+    {
+        it.VideoWidth = it.VideoHeight = 0;
+        if (Runner != null || it.Direct || it.Options.Kind != MediaKind.Video
+            || string.IsNullOrEmpty(it.FilePath) || !File.Exists(it.FilePath) || Ffmpeg is not { } ff) return;
+        try
+        {
+            using var quick = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            // (ffmpeg describes the file, then stops with an error because it was given nothing to make.)
+            var (_, _, text) = await RunProcessOnceAsync(ff, new[] { "-hide_banner", "-nostdin", "-i", it.FilePath }, quick.Token);
+            if (ParseVideoSize(text) is { } size) (it.VideoWidth, it.VideoHeight) = size;
+        }
+        catch { }
+    }
+
+    /// <summary>The picture size in ffmpeg's description of a file, leaving out an embedded cover picture.</summary>
+    static (int width, int height)? ParseVideoSize(string text)
+    {
+        foreach (var line in text.Split('\n'))
+            if (!line.Contains("(attached pic)") && Regex.Match(line, @"Stream #.*Video:.*?, (\d{2,5})x(\d{2,5})") is { Success: true } m)
+                return (int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value));
+        return null;
+    }
+
     /// <summary>Pictures taken from downloaded videos that came without a thumbnail (AddFrameThumbnailAsync).
     /// Ones whose download is gone from the list are removed when ClipHarbor starts (AppState.Load).</summary>
     public static string ThumbsDir => Path.Combine(Platform.DataDir, "thumbs");

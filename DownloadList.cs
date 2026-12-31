@@ -245,7 +245,7 @@ public class RowView : Border
         _thumb.Set(it.ThumbnailUrl, it.Options.Kind == MediaKind.Audio, it.DurationSeconds);
         Ui.SetTitle(_title, Lang.Keep(it.Title.Length > 0 ? it.Title : it.Url));
 
-        var bits = new List<string> { it.Direct ? "File" : it.Options.Describe() };
+        var bits = new List<string> { it.Direct ? "File" : it.Describe() };
         if (it.IsClip) bits.Add($"Part {Fmt.Time(it.ClipStart)}–{Fmt.Time(it.ClipEnd)}");
         if (it.TotalBytes > 0) bits.Add(Fmt.Bytes(it.TotalBytes));
         bool showSubs = !it.Direct && it.Options.Kind == MediaKind.Video
