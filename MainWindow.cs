@@ -74,6 +74,8 @@ public class MainWindow : Window
         _list.ActionClicked += OnRowAction;
         _list.Opened += it => { if (it.Status == ItemStatus.Done) OpenFile(it); };
         _list.MenuRequested += () => BuildMenu().Open(_list.List);
+        // (Avalonia can't drag to other apps on Linux.)
+        if (OperatingSystem.IsWindows() || Platform.IsMac) _list.DragOut = DragOut;
         _list.List.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Delete || (Platform.IsMac && e.Key == Key.Back)) { _ = Remove(_list.Selected, false); e.Handled = true; }
@@ -1307,6 +1309,18 @@ public class MainWindow : Window
         if (it.Status == ItemStatus.Done) { FileMissing(it, play: false); return; }
         var f = ItemFolder(it);
         if (Directory.Exists(f)) Platform.OpenFolder(f);
+    }
+
+    /// <summary>Drags finished downloads into another app: a Discord chat, a folder, a video editor. Only as a copy,
+    /// so dropping them in a folder doesn't move them away from here.</summary>
+    async Task DragOut(PointerEventArgs e, List<DownloadItem> items)
+    {
+        var data = new DataTransfer();
+        foreach (var it in items)
+            if (File.Exists(it.FilePath) && await StorageProvider.TryGetFileFromPathAsync(it.FilePath) is { } file) data.Add(DataTransferItem.CreateFile(file));
+        if (data.Items.Count == 0) { FileMissing(items[0], play: false); return; }
+        try { await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Copy); }
+        catch { } // (the other app didn't take it: nothing changed here)
     }
 
     static string ItemFolder(DownloadItem it)

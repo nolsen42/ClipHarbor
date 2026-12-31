@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
@@ -20,6 +21,11 @@ public class DownloadList : Panel
     public event Action<DownloadItem, RowAction>? ActionClicked;
     public event Action<DownloadItem>? Opened;
     public event Action? MenuRequested;
+    /// <summary>Hands finished downloads to another app when they're dragged there. Not set where that can't be done.</summary>
+    public Func<PointerEventArgs, List<DownloadItem>, Task>? DragOut;
+    DownloadItem? _pressed;
+    Point _pressedAt;
+    bool _pressedOneOfSeveral;
 
     readonly ObservableCollection<DownloadItem> _view = new();
     public readonly ListBox List = new() { SelectionMode = SelectionMode.Multiple };
@@ -60,6 +66,9 @@ public class DownloadList : Panel
             if (e.Source is Visual v && v.FindAncestorOfType<Button>(true) != null) return;
             if (List.SelectedItem is DownloadItem it) Opened?.Invoke(it);
         };
+        List.AddHandler(PointerPressedEvent, OnListPressed, RoutingStrategies.Tunnel);
+        List.AddHandler(PointerMovedEvent, OnListMoved, RoutingStrategies.Tunnel);
+        List.AddHandler(PointerReleasedEvent, OnListReleased, RoutingStrategies.Tunnel);
         List.ContextRequested += (_, e) => { if (List.SelectedItems?.Count > 0) { MenuRequested?.Invoke(); e.Handled = true; } };
 
         var circle = new Border
@@ -76,6 +85,39 @@ public class DownloadList : Panel
         _empty.Children.AddRange(new Control[] { circle, _emptyTitle, _emptyHint });
         Children.Add(List);
         Children.Add(_empty);
+    }
+
+    void OnListPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _pressed = null;
+        // (A finger scrolls the list, so only the mouse drags.)
+        if (DragOut == null || e.Pointer.Type != PointerType.Mouse || e.GetCurrentPoint(List).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed) return;
+        if (e.Source is not Visual v || v.FindAncestorOfType<Button>(true) != null || v.FindAncestorOfType<ListBoxItem>(true)?.DataContext is not DownloadItem it) return;
+        _pressed = it;
+        _pressedAt = e.GetPosition(List);
+        // Pressing one of several selected rows would select just that one, and they couldn't be dragged together.
+        // So that waits until the button is released without dragging, as in a file manager.
+        _pressedOneOfSeveral = e.KeyModifiers == KeyModifiers.None && List.SelectedItems is { Count: > 1 } all && all.Contains(it);
+        if (_pressedOneOfSeveral) e.Handled = true;
+    }
+
+    void OnListMoved(object? sender, PointerEventArgs e)
+    {
+        if (_pressed is not { } it) return;
+        if (!e.GetCurrentPoint(List).Properties.IsLeftButtonPressed) { _pressed = null; return; }
+        var moved = e.GetPosition(List) - _pressedAt;
+        if (Math.Abs(moved.X) < 6 && Math.Abs(moved.Y) < 6) return; // a click with a shaky hand
+        _pressed = null;
+        if (it.Status != ItemStatus.Done) return;
+        var selected = Selected.ToList();
+        var dragged = selected.Contains(it) ? _view.Where(i => i.Status == ItemStatus.Done && selected.Contains(i)).ToList() : new List<DownloadItem> { it };
+        _ = DragOut?.Invoke(e, dragged);
+    }
+
+    void OnListReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_pressed is { } it && _pressedOneOfSeveral && e.InitialPressMouseButton == MouseButton.Left) List.SelectedItem = it;
+        _pressed = null;
     }
 
     public IEnumerable<DownloadItem> Selected => List.SelectedItems?.OfType<DownloadItem>().ToList() ?? new List<DownloadItem>();
