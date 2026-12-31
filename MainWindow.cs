@@ -1316,11 +1316,33 @@ public class MainWindow : Window
     async Task DragOut(PointerEventArgs e, List<DownloadItem> items)
     {
         var data = new DataTransfer();
-        foreach (var it in items)
-            if (File.Exists(it.FilePath) && await StorageProvider.TryGetFileFromPathAsync(it.FilePath) is { } file) data.Add(DataTransferItem.CreateFile(file));
-        if (data.Items.Count == 0) { FileMissing(items[0], play: false); return; }
+        foreach (var file in await FilesOf(items)) data.Add(DataTransferItem.CreateFile(file));
+        if (data.Items.Count == 0) return;
         try { await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Copy); }
         catch { } // (the other app didn't take it: nothing changed here)
+    }
+
+    /// <summary>Copies finished downloads, to paste them into another app or a folder.</summary>
+    async Task CopyFiles(List<DownloadItem> items)
+    {
+        var files = await FilesOf(items);
+        if (files.Count == 0 || Clipboard == null) return;
+        try
+        {
+            await Clipboard.SetFilesAsync(files);
+            await Clipboard.FlushAsync(); // still there to paste after ClipHarbor is closed (Windows)
+        }
+        catch { }
+    }
+
+    /// <summary>The files of these downloads that are still where they were saved; says so if none are.</summary>
+    async Task<List<IStorageItem>> FilesOf(List<DownloadItem> items)
+    {
+        var files = new List<IStorageItem>();
+        foreach (var it in items)
+            if (File.Exists(it.FilePath) && await StorageProvider.TryGetFileFromPathAsync(it.FilePath) is { } file) files.Add(file);
+        if (files.Count == 0) FileMissing(items[0], play: false);
+        return files;
     }
 
     static string ItemFolder(DownloadItem it)
@@ -1361,6 +1383,8 @@ public class MainWindow : Window
         var one = sel.Count == 1 ? sel[0] : null;
         if (one?.Status == ItemStatus.Done) Add("Play", () => OpenFile(one));
         if (one != null) Add("Show in " + Platform.FileManagerName, () => ShowInFolder(one));
+        var done = sel.Where(i => i.Status == ItemStatus.Done).ToList();
+        if (done.Count > 0) Add(done.Count == 1 ? "Copy file" : "Copy files", () => _ = CopyFiles(done));
         if (one != null) Add("Copy link", () => { try { Clipboard?.SetTextAsync(one.Url); } catch { } });
         if (one != null) Add("Open page in browser", () => Platform.Open(one.Url));
         if (one?.Status == ItemStatus.Failed && one.Message.Length > 0) Add("Why it failed…", () => _ = ShowMessage(one));
