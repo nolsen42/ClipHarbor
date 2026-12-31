@@ -39,8 +39,8 @@ public static class BrowserLink
     /// </summary>
     public static void Register()
     {
-        // Test copies with their own data folder leave the real app's entry alone.
-        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CLIPHARBOR_DATA_DIR"))) return;
+        // Test builds, and copies with their own data folder, leave the real app's entry alone.
+        if (Updater.IsTestBuild || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CLIPHARBOR_DATA_DIR"))) return;
         // A Flatpak's or snap's own desktop file already says it opens these links.
         if (Platform.UpdatedBySystem) return;
         try

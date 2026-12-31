@@ -21,6 +21,10 @@ public static class Updater
 
     public static Version Current => Normalize(Self.GetName().Version ?? new Version(0, 0));
     public static string CurrentText => Current.ToString(3);
+    /// <summary>A build made on a developer's computer: it keeps the project file's 1.0.0 (releases get their number
+    /// from CI). It would always look outdated and replace itself with the release, so it never updates by itself, and
+    /// it leaves the installed app's browser links and start-at-login alone.</summary>
+    public static bool IsTestBuild => Current == new Version(1, 0, 0);
 
     public const string AfterUpdateFlag = "--after-update";
     public const string RestartFlag = "--restarting";

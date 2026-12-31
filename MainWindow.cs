@@ -178,7 +178,7 @@ public class MainWindow : Window
             return;
         }
         if (_readyProgram != null) { if (manual) ShowRestartBanner(); return; }
-        if (_updating || (!manual && !_state.Settings.CheckAppUpdates)) return;
+        if (_updating || (!manual && (!_state.Settings.CheckAppUpdates || Updater.IsTestBuild))) return;
         _lastUpdateCheck = DateTime.Now;
         try
         {
