@@ -363,13 +363,18 @@ public static class Fmt
         return i == 0 ? $"{b:0} {u[i]}" : $"{b:0.#} {u[i]}";
     }
 
-    /// <summary>A short date and time the way this computer shows them, e.g. "Nov 15, 7:24 AM" or "15 Nov, 07:24".</summary>
-    public static string When(DateTime d)
+    /// <summary>A short date and time the way this computer shows them, e.g. "Nov 15, 7:24 AM" or "15 Nov, 07:24".
+    /// An old one from another year shows that year instead of the time ("Nov 15, 2025"). One from the last six months
+    /// can only mean one year, so December's downloads don't all change on January 1.</summary>
+    public static string When(DateTime d) => When(d, DateTime.Now);
+
+    public static string When(DateTime d, DateTime now)
     {
         var f = System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat;
         // Month and day in the local order, with a short month name ("MMMM d" -> "MMM d").
         var day = f.MonthDayPattern.Replace("MMMM", "MMM");
-        return $"{d.ToString(day)}, {d.ToString(Platform.TimePattern)}";
+        bool showYear = d.Year != now.Year && Math.Abs((now - d).TotalDays) > 183;
+        return $"{d.ToString(day)}, {d.ToString(showYear ? "yyyy" : Platform.TimePattern)}";
     }
 
     public static string Duration(double s)
