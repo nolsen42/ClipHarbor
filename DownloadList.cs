@@ -162,6 +162,9 @@ public class RowView : Border
     /// On the phone it's only on finished downloads, in place of ✕.</summary>
     readonly Button _more = Ui.IconButton(Icons.More, "More");
     readonly Button _fix = new() { Content = "Open Settings", Classes = { "link" }, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), IsVisible = false };
+    /// <summary>When a finished download was added, shown where its buttons appear (desktop).</summary>
+    readonly TextBlock _when = new() { Classes = { "sub", "small", "when" }, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), IsVisible = false };
+    readonly Grid _statusRow = new() { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*"), Margin = new Thickness(0, 4, 0, 0) };
     DownloadItem? _item;
 
     /// <summary>Phone layout: smaller picture, a progress bar that fits the width, no folder button.</summary>
@@ -170,8 +173,8 @@ public class RowView : Border
     public RowView(DownloadList owner)
     {
         _owner = owner;
-        Classes.Add("card");
-        Margin = new Thickness(0, 0, 0, 6);
+        Classes.Add(Compact ? "card" : "listrow");
+        if (Compact) Margin = new Thickness(0, 0, 0, 6);
         Padding = new Thickness(10, 7);
         Height = 78;
         if (Compact)
@@ -188,21 +191,20 @@ public class RowView : Border
             };
         }
 
-        var statusRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*"), Margin = new Thickness(0, 4, 0, 0) };
-        statusRow.Children.Add(_bar);
+        _statusRow.Children.Add(_bar);
         _statusIcon.Margin = new Thickness(0, 0, 6, 0);
         Grid.SetColumn(_statusIcon, 1);
         Grid.SetColumn(_status, 2);
-        statusRow.Children.Add(_statusIcon);
-        statusRow.Children.Add(_status);
+        _statusRow.Children.Add(_statusIcon);
+        _statusRow.Children.Add(_status);
 
-        var text = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 12, 0), Children = { _title, _meta, statusRow } };
+        var text = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 12, 0), Children = { _title, _meta, _statusRow } };
         foreach (var b in new[] { _primary, _folder, _remove, _more }) { b.Classes.Add("row"); ((Icon)b.Content!).Width = ((Icon)b.Content!).Height = 18; }
         ((Icon)_more.Content!).Stroke = 3.2; // dots, not hairlines
         _more.IsVisible = false;
         _remove.Classes.Add("danger");
         _remove.Margin = new Thickness(6, 0, 0, 0); // a little apart, so it's not hit instead of the folder
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { _fix, _primary, _folder, _more, _remove } };
+        var actions = new StackPanel { Classes = { "actions" }, Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Children = { _fix, _primary, _folder, _more, _remove } };
 
         // A failed download's message is often longer than the row: click (or tap) it to read all of it.
         _status.Tapped += (_, e) =>
@@ -215,7 +217,8 @@ public class RowView : Border
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         grid.Children.Add(_thumb);
         Grid.SetColumn(text, 1); grid.Children.Add(text);
-        Grid.SetColumn(actions, 2); grid.Children.Add(actions);
+        var right = new Panel { Children = { _when, actions } };
+        Grid.SetColumn(right, 2); grid.Children.Add(right);
         Child = grid;
 
         _primary.Click += (_, _) => { if (_item != null) _owner.RaiseAction(_item, RowAction.Primary); };
@@ -296,6 +299,13 @@ public class RowView : Border
             SetClass(_statusIcon, cls);
             _statusIcon.Data = icon;
         }
+        // Most of the list is finished downloads, so on the desktop they don't each say so: just the date. One that
+        // needs a word (public audio instead of Premium) keeps its status line.
+        bool quiet = !Compact && it.Status == ItemStatus.Done && audioFallback == AudioFallbackKind.None;
+        Classes.Set("quiet", quiet);
+        _statusRow.IsVisible = !quiet;
+        _when.IsVisible = quiet;
+        if (quiet) _when.Text = Fmt.When(it.Added);
         bool details = it.Status == ItemStatus.Failed && it.Message.Length > 0;
         var doneTip = it.Status == ItemStatus.Done ? audioFallback switch
         {

@@ -104,13 +104,6 @@ public static class Lang
         return Find(en) ?? en;
     }
 
-    /// <summary>The translation in capitals, with the language's own rules (Turkish i → İ).</summary>
-    public static string Upper(string en)
-    {
-        var t = T(en);
-        try { return t.ToUpper(new CultureInfo(Current)); } catch { return t.ToUpperInvariant(); }
-    }
-
     /// <summary>Like string.Format with a translated pattern: T("Version {0} is available", v).</summary>
     public static string T(string en, params object?[] args) => string.Format(CultureInfo.CurrentCulture, T(en), args);
 

@@ -384,8 +384,7 @@ public class MainWindow : Window
 
     Control BuildLayout()
     {
-        // top bar
-        var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(20, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Children = { new Logo(), Ui.Text("ClipHarbor", "brand") } };
+        // top bar: no logo or name, the window's own title bar right above already has them
         _paste.Padding = new Thickness(18, 9); _paste.MinWidth = 140;
         _smart.Padding = new Thickness(18, 9);
         _settings.Width = _settings.Height = 38;
@@ -401,33 +400,29 @@ public class MainWindow : Window
         _settings.Click += async (_, _) => await OpenSettings();
         _search.TextChanged += (_, _) => { _list.Search = _search.Text ?? ""; if (_subs.IsVisible && _list.Search.Length > 0) Navigate("all"); else _list.Rebuild(); };
 
-        var top = _top = new Grid { ColumnDefinitions = new ColumnDefinitions("220,Auto,Auto,*,Auto,Auto"), Height = 64 };
-        top.Children.Add(brand);
-        Grid.SetColumn(_paste, 1); _paste.Margin = new Thickness(10, 0, 0, 0); top.Children.Add(_paste);
+        var top = _top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto"), Height = 62 };
+        _paste.Margin = new Thickness(12, 0, 0, 0); top.Children.Add(_paste);
         var smart = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Children = { _smart, _smartEdit } };
         _smartEdit.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(smart, 2); top.Children.Add(smart);
-        Grid.SetColumn(_search, 4); _search.Margin = new Thickness(10, 0); top.Children.Add(_search);
-        Grid.SetColumn(_settings, 5); _settings.Margin = new Thickness(0, 0, 20, 0); top.Children.Add(_settings);
+        Grid.SetColumn(smart, 1); top.Children.Add(smart);
+        _search.Classes.Add("search");
+        Grid.SetColumn(_search, 3); _search.Margin = new Thickness(10, 0); top.Children.Add(_search);
+        Grid.SetColumn(_settings, 4); _settings.Margin = new Thickness(0, 0, 12, 0); top.Children.Add(_settings);
         foreach (var c in new Control[] { _paste, _smart, _settings }) c.VerticalAlignment = VerticalAlignment.Center;
         top.SizeChanged += (_, e) => FitSearch(e.NewSize.Width);
-        var topBar = new Border { Classes = { "bar" }, BorderThickness = new Thickness(0, 0, 0, 1), Child = top };
+        var topBar = new Border { Classes = { "toolbar" }, BorderThickness = new Thickness(0, 0, 0, 1), Child = top };
 
         // sidebar
         _nav.Items.AddRange(new[]
         {
-            new NavItem { Header = true, Text = "Downloads" },
             new NavItem { Key = "all", Text = "All", Glyph = Icons.List },
-            new NavItem { Key = "active", Text = "In progress", Glyph = Icons.Download },
-            new NavItem { Key = "done", Text = "Finished", Glyph = Icons.Check },
-            new NavItem { Key = "failed", Text = "Needs attention", Glyph = Icons.Alert },
-            new NavItem { Header = true, Text = "Library" },
             new NavItem { Key = "video", Text = "Videos", Glyph = Icons.Video },
             new NavItem { Key = "audio", Text = "Audio", Glyph = Icons.Music },
             new NavItem { Key = "gifs", Text = "GIFs", Glyph = Icons.Image },
-            new NavItem { Key = "playlists", Text = "From playlists", Glyph = Icons.Playlist },
-            new NavItem { Header = true, Text = "Follow" },
+            new NavItem { Key = "playlists", Text = "From playlists", Glyph = Icons.Playlist, WhenUsed = true },
             new NavItem { Key = "subs", Text = "Subscriptions", Glyph = Icons.Star },
+            new NavItem { Key = "active", Text = "In progress", Glyph = Icons.Download, Status = true },
+            new NavItem { Key = "failed", Text = "Needs attention", Glyph = Icons.Alert, Status = true },
         });
         _nav.FooterClicked += async () => await OpenSettings(SettingsDialog.TabEngineAbout);
         _ = RefreshFooter();
@@ -471,16 +466,12 @@ public class MainWindow : Window
 
         // main area
         var main = new DockPanel { Classes = { "back" } };
-        DockPanel.SetDock(_banner, Dock.Top); DockPanel.SetDock(bottom, Dock.Bottom);
-        main.Children.AddRange(new Control[] { _banner, bottom, new Panel { Children = { _list, _subs } } });
-
-        var body = new DockPanel();
-        DockPanel.SetDock(_nav, Dock.Left);
-        body.Children.AddRange(new Control[] { _nav, main });
+        DockPanel.SetDock(topBar, Dock.Top); DockPanel.SetDock(_banner, Dock.Top); DockPanel.SetDock(bottom, Dock.Bottom);
+        main.Children.AddRange(new Control[] { topBar, _banner, bottom, new Panel { Children = { _list, _subs } } });
 
         var root = new DockPanel { Classes = { "back" } };
-        DockPanel.SetDock(topBar, Dock.Top);
-        root.Children.AddRange(new Control[] { topBar, body });
+        DockPanel.SetDock(_nav, Dock.Left);
+        root.Children.AddRange(new Control[] { _nav, main });
         return root;
     }
 
@@ -542,7 +533,6 @@ public class MainWindow : Window
         _list.Filter = key switch
         {
             "active" => i => i.Status is ItemStatus.Downloading or ItemStatus.Queued or ItemStatus.Paused,
-            "done" => i => i.Status == ItemStatus.Done,
             "failed" => i => i.Status is ItemStatus.Failed or ItemStatus.Canceled,
             "video" => i => i.Options.Kind == MediaKind.Video && !IsAnimation(i) && (!i.Direct || VideoExt.Contains(FileExt(i))),
             "audio" => i => i.Options.Kind == MediaKind.Audio,
@@ -553,7 +543,6 @@ public class MainWindow : Window
         (_list.EmptyIcon, _list.EmptyTitle, _list.EmptyHint) = key switch
         {
             "active" => (Icons.Download, "Nothing downloading right now", "New downloads appear here while they run."),
-            "done" => (Icons.Check, "No finished downloads yet", "Completed downloads stay here until you clear them."),
             "failed" => (Icons.Check, "Everything went fine", "Downloads that run into a problem show up here."),
             "video" => (Icons.Video, "No videos yet", "Downloaded videos appear here."),
             "audio" => (Icons.Music, "No audio yet", "Choose Audio only when downloading to save MP3, M4A, Opus or FLAC."),
@@ -568,13 +557,11 @@ public class MainWindow : Window
     void UpdateCounts()
     {
         var items = _state.Items;
-        _nav.SetCount("all", items.Count);
         _nav.SetCount("active", items.Count(i => i.Status is ItemStatus.Downloading or ItemStatus.Queued or ItemStatus.Paused));
-        _nav.SetCount("done", items.Count(i => i.Status == ItemStatus.Done));
         _nav.SetCount("failed", items.Count(i => i.Status is ItemStatus.Failed));
-        _nav.SetCount("subs", _state.Subscriptions.Count);
-        _pauseAll.IsEnabled = items.Any(i => i.Status is ItemStatus.Downloading or ItemStatus.Queued);
-        _resumeAll.IsEnabled = items.Any(i => i.Status is ItemStatus.Paused or ItemStatus.Failed);
+        _nav.SetCount("playlists", items.Count(i => i.Playlist.Length > 0));
+        _pauseAll.IsVisible = items.Any(i => i.Status is ItemStatus.Downloading or ItemStatus.Queued);
+        _resumeAll.IsVisible = items.Any(i => i.Status is ItemStatus.Paused or ItemStatus.Failed);
         _clearDone.IsEnabled = items.Any(i => i.Status is ItemStatus.Done or ItemStatus.Canceled);
     }
 
@@ -903,7 +890,7 @@ public class MainWindow : Window
                 AudioFallback = audioFallback ? info.AudioFallback : AudioFallbackKind.None, SkipPremiumAudio = audioFallback, FileName = fileName,
             });
         }
-        if (_nav.SelectedKey is "done" or "failed" or "subs") Navigate("all");
+        if (_nav.SelectedKey is "failed" or "subs") Navigate("all");
         Changed();
     }
 
@@ -1063,22 +1050,22 @@ public class MainWindow : Window
 
     static string Shorten(string u) => u.Length > 70 ? u[..67] + "…" : u;
 
-    /// <summary>Shrinks the search box (and compacts Smart Mode when on) on narrower windows so both
-    /// search (Ctrl+F) and Settings stay visible down to MinWidth.</summary>
+    /// <summary>Shrinks the search box (and compacts Smart Mode when on) when the bar is narrower, so both
+    /// search (Ctrl+F) and Settings stay visible down to the window's MinWidth.</summary>
     void FitSearch(double width)
     {
         if (width <= 0) return;
         if (_state.Settings.SmartMode)
         {
-            bool wide = width >= 1080;
+            bool wide = width >= 860;
             if (_smartLabel != null) _smartLabel.IsVisible = wide;
             if (_smartDot != null) _smartDot.IsVisible = wide;
-            if (_smartDesc != null) _smartDesc.MaxWidth = wide ? 160 : width >= 880 ? 125 : 105;
-            _search.Width = Math.Clamp(width - (wide ? 880 : 720), 130, 240);
+            if (_smartDesc != null) _smartDesc.MaxWidth = wide ? 160 : width >= 660 ? 125 : 105;
+            _search.Width = Math.Clamp(width - (wide ? 660 : 500), 130, 240);
         }
         else
         {
-            _search.Width = Math.Clamp(width - 660, 160, 240);
+            _search.Width = Math.Clamp(width - 440, 160, 240);
         }
     }
 
@@ -1452,7 +1439,7 @@ public class MainWindow : Window
                 AnimationWidth = last.Kind == MediaKind.Animation ? last.AnimationWidth : 480,
             },
         });
-        if (_nav.SelectedKey is "done" or "failed" or "subs" or "audio" or "video") Navigate("all");
+        if (_nav.SelectedKey is "failed" or "subs" or "audio" or "video") Navigate("all");
         Changed();
     }
 
@@ -1475,7 +1462,7 @@ public class MainWindow : Window
             SourceFile = src.FilePath,
             Options = new DownloadOptions { Kind = MediaKind.Video, Format = "mp4", TargetSizeMB = mb, Folder = Path.GetDirectoryName(src.FilePath) ?? src.Options.Folder },
         });
-        if (_nav.SelectedKey is "done" or "failed" or "subs" or "audio" or "gifs") Navigate("all");
+        if (_nav.SelectedKey is "failed" or "subs" or "audio" or "gifs") Navigate("all");
         Changed();
     }
 
